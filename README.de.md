@@ -126,6 +126,11 @@ llama-server \
   --threads 20 --host 0.0.0.0 --port 8000 --metrics
 ```
 
+`--host 0.0.0.0` macht den Server ohne Authentifizierung über alle Schnittstellen
+der Maschine erreichbar. In einem vertrauenswürdigen Heimnetz ist das
+vertretbar; wenn nicht, `--api-key` ergänzen (der Server verlangt ihn dann) oder
+auf `127.0.0.1` binden und über einen Tunnel zugreifen.
+
 Viel Code? Dann die Spec-Zeile ersetzen:
 
 ```
@@ -301,11 +306,11 @@ zusätzlichen RAM, weil der KV-Pool ohnehin komplett reserviert wird.
 
 ### 7.2 Tool-Definitionen sind der zweite große Posten
 
-In einem Agenten-Prompt stecken 20–24k Token reine Werkzeugschemata. Auswertung
-von **186.241 Tool-Aufrufen** aus 29.021 gespeicherten Nachrichten: 14 der
-Werkzeuge wurden **nie oder fast nie** benutzt (VideoGen 0, create_team_task 0,
-TaskCreate 0, NotebookEdit 0, ImageSearch 3, Monitor 6 …). Rausnehmen spart
-**5,6k Token pro Anfrage** — dauerhaft, ohne Qualitätsverlust.
+In einem Agenten-Prompt stecken 20–24k Token reine Werkzeugschemata. Eine
+Auswertung unserer eigenen Client-Logs fand **14 Werkzeuge, die nie oder fast
+nie benutzt wurden** (VideoGen, create_team_task, TaskCreate, NotebookEdit,
+ImageSearch, Monitor …). Rausnehmen spart **5,6k Token pro Anfrage** —
+dauerhaft, ohne Qualitätsverlust.
 
 ### 7.3 Der Prefix-Cache-Trick (der wichtigste Fund)
 

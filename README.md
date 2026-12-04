@@ -136,6 +136,11 @@ llama-server \
   --threads 20 --host 0.0.0.0 --port 8000 --metrics
 ```
 
+`--host 0.0.0.0` makes the server reachable from every interface of the machine
+without authentication. On a trusted home network that is acceptable; if it is
+not, add `--api-key` (the server then rejects requests without it) or bind to
+`127.0.0.1` and reach it over a tunnel.
+
 Code-heavy? Replace the speculative line with:
 
 ```
@@ -309,11 +314,10 @@ is reserved in full at startup anyway.
 
 ### 7.2 Tool definitions are the biggest cost you control
 
-An agent prompt carries 20–24k tokens of tool schemas alone. We analyzed
-**186,241 tool calls across 29,021 stored messages**: 14 tools were used never
-or almost never (VideoGen 0, create_team_task 0, TaskCreate 0, NotebookEdit 0,
-ImageSearch 3, Monitor 6…). Removing them saves **5–5.6k tokens per request**,
-permanently, with no quality loss.
+An agent prompt carries 20–24k tokens of tool schemas alone. An audit of our
+own client logs found **14 tools used never or almost never** (VideoGen,
+create_team_task, TaskCreate, NotebookEdit, ImageSearch, Monitor…). Removing
+them saves **5–5.6k tokens per request**, permanently, with no quality loss.
 
 ### 7.3 The prefix cache trick (the important one)
 
