@@ -7,14 +7,16 @@ else's hardware, it says so.
 *Deutsche Fassung: [README.de.md](README.de.md)*
 
 **Bottom line:** 58 GiB of Q8 weights, 393k tokens of context, **48 tok/s
-single-stream**, **98 tok/s across four parallel streams**, **2,177 tok/s
-prefill at 8k context (1,962 at 86k)**, 36 s load time — on 121 GiB of shared
-LPDDR5X, with no HBM anywhere.
+single-stream** (or **72 tok/s on code** with the DFlash2 drafter), **98 tok/s
+across four parallel streams**, **2,177 tok/s prefill at 8k context (1,962 at
+86k)**, 36 s load time — on 121 GiB of shared LPDDR5X, with no HBM anywhere.
 
 ## Three things worth your time
 
 1. **MTP is not a toy here.** On a memory-starved box, speculative decoding
    nearly doubles decode throughput. Without it this model runs at ~25 tok/s.
+   Swap MTP for the DFlash2 drafter and code decode goes from 54 to 74 tok/s
+   (§5).
 2. **Prefill is kernel-bound, not bandwidth-bound.** The GPU reaches only 15 % of
    the bandwidth ceiling; the tensor cores sit idle most of the time. That is why
    flags stop helping and a different engine (vLLM) wins ~1.9–2.5×.
@@ -29,6 +31,8 @@ LPDDR5X, with no HBM anywhere.
 | Metric | Value | Notes |
 |---|---|---|
 | Decode, 1 stream | **47–49 tok/s** | MTP on, mean len 1.88 |
+| Decode, 1 stream, code | **72–74 tok/s** | DFlash2 n=7, `p_min 0.4` (+36 % over MTP) |
+| Decode, 1 stream, prose | 39 tok/s | DFlash2 is slower on prose (−17 %); use MTP there |
 | Decode, 4 streams | **98.6 tok/s** aggregate | 2.1× single stream |
 | Prefill, 8k prompt | **2,177 tok/s** | batch 4096 / ubatch 2048 |
 | Prefill, 33k prompt | **2,080 tok/s** | -5 % from 8k |
@@ -114,7 +118,9 @@ gap.
 
 ## 4. The command line
 
-The full unit is in [`qwen4-llama.service`](qwen4-llama.service).
+The full unit is in [`qwen4-llama.service`](qwen4-llama.service) (MTP) and
+[`qwen4-llama-dflash2.service`](qwen4-llama-dflash2.service) (DFlash2). Use one
+of them, not both.
 
 ```
 llama-server \
@@ -130,6 +136,16 @@ llama-server \
   --threads 20 --host 0.0.0.0 --port 8000 --metrics
 ```
 
+Code-heavy? Replace the speculative line with:
+
+```
+  --spec-type draft-dflash2 --spec-draft-n-max 7 \
+  --spec-draft-p-min 0.4 \
+  --model-draft .../dflash2-Q8_0.gguf \
+```
+
+Section 5 has the measurements and the trade-off behind that choice.
+
 ### Flag by flag
 
 | Flag | Why |
@@ -143,7 +159,7 @@ llama-server \
 | `--jinja` | needed for tool calling and reasoning control |
 | `--flash-attn on` | without FA, prefill is noticeably slower |
 | `--lazy-mode off` | measurably better on this GPU; `on` costs throughput |
-| `--spec-type draft-mtp --spec-draft-n-max 1` | MTP with **one** draft token. `2` is slower |
+| `--spec-type draft-mtp --spec-draft-n-max 1` | MTP with **one** draft token. `2` is slower. Swap for the DFlash2 block above if you are code-heavy |
 | `--threads 20` | all cores |
 
 ### What tuning actually bought
@@ -162,10 +178,16 @@ separate b8192/ub4096 test supports this: doubling it again bought only 2 %.
 
 ---
 
-## 5. What MTP buys
+## 5. Two drafters, one choice: MTP or DFlash2
 
-MTP (multi-token prediction) is not a gimmick here — it is half the decode. The
-model predicts the next token, the server verifies several at once:
+llama.cpp supports both drafters, and both work on this box. DFlash2 needs a
+separate 431 MB model file. They win on different workloads, so this is a
+decision, not a ranking.
+
+### MTP — the safe default
+
+MTP (multi-token prediction) is built into the model. The model predicts the
+next token, the server verifies several at once:
 
 ```
 n = 263 measurements
@@ -174,37 +196,64 @@ mean len:         1.78–1.95
 ```
 
 In practice: **every forward pass yields ~1.9 tokens.** Without MTP, decode
-would sit at ~25 tok/s.
+would sit at ~25 tok/s. With MTP: 47–49 tok/s on prose, 54 tok/s on code.
 
 **But:** `--spec-draft-n-max 2` is measurably worse than `1`. Two guessed tokens
 hit too rarely, and verification overhead grows.
 
-**And:** a separate block drafter (DFlash2) runs, but lost to MTP in our test:
+### DFlash2 — the code lever
 
-| Drafter | Prose, 512 tok | Code, 347 tok | Acceptance (prose / code) |
+DFlash2 is a separate drafter (431 MB, `dflash2-Q8_0.gguf` — a 5-layer
+`DFlash2DraftModel` that reads target layers 19/23/27/31/35). It denoises a
+**block of 8** (`dflash.block_size = 8`), so at most 7 draft tokens. It only pays
+off at full block width and with a confidence cutoff — our first test used n=2/3
+with `p_min 0` and lost. The fair test, same prompts, `temperature=0`,
+`max_tokens=400`, one run at a time:
+
+| Drafter | Code, 400 tok | Prose, 400 tok | Acceptance (code / prose) |
 |---|---|---|---|
-| MTP, n=1 | **48.4 tok/s** | 53.9 tok/s | 67.5 / 92.8 % |
-| DFlash2, n=3 | 37.1 | **58.8** | 16.4 / 47.9 % |
-| DFlash2, n=2 | 38.0 | 55.8 | 25.9 / 59.5 % |
+| MTP, n=1 | 54.3 tok/s | **47.4 tok/s** | 97 / 69 % |
+| DFlash2, n=7, `p_min 0.30` | 70.8 | 36.2 | 44 / 17 % |
+| DFlash2, n=7, `p_min 0.40` | **73.8** | 39.2 | 50 / 34 % |
+| DFlash2, n=7, `p_min 0.50` | 72.6 | 39.4 | 59 / 46 % |
+| DFlash2, n=7, `p_min 0.60` | 67.8 | 38.5 | 69 / 58 % |
+| DFlash2, n=7, `p_min 0.70` | 60.9 | 36.2 | 73 / 68 % |
 
-That is not the whole story, and this recipe should not pretend it is. The
-DFlash2 drafter is trained to denoise a **block of 8** (`dflash.block_size = 8`
-in the GGUF), which yields at most 7 draft tokens. We tested at 2 and 3 — a
-third of the block — with `--spec-draft-p-min 0` (no confidence cutoff). Both
-settings distort what the drafter was trained to do.
+The `0.40` and `0.50` rows are means of three to four runs (±1.5 tok/s on code);
+the other rows are single runs. The sweet spot is `p_min 0.40–0.50`, and the knob
+is steep: 0.1 too high costs 5–10 %. `n_max` below 7 buys nothing — 5, 6 and 7
+differ by about 1 tok/s at `p_min 0.5`, and 7 is the maximum the block size
+allows.
 
-Community results with the missing pieces are much better: on the same
-architecture family, `--spec-draft-p-min 0.5 --spec-draft-n-max 14` reaches
-71 % acceptance (versus 54 % at `p_min 0.3`) and 113 tok/s on HTML/JS, while
-**short chat gets slower** (44 tok/s against 60–66 stock). On a full NVFP4 stack
-the same drafter buys only **+2 %** over plain MTP (49.1 vs 48.1 tok/s), so it
-is a code/structured-text lever, not a general one.
+### Which one to run
 
-Two caveats before anyone repeats the test: block drafters need a correctness
-fix for hybrid SSM state after a rejected draft, and this model is hybrid
-(30 of 40 layers are Gated DeltaNet). And the win is content-dependent by
-design. We have not yet run the fair test — `n_max 7`, `p_min 0.3` and `0.5`,
-code and prose scored separately.
+| Your workload | Drafter | Flags |
+|---|---|---|
+| Chat, prose, summaries, long-form writing | **MTP** | `--spec-type draft-mtp --spec-draft-n-max 1` |
+| Code, agentic tool loops, structured output | **DFlash2** | `--spec-type draft-dflash2 --spec-draft-n-max 7 --spec-draft-p-min 0.4 --model-draft .../dflash2-Q8_0.gguf` |
+
+DFlash2 is **+36 % on code** and **−17 % on prose** against MTP. If you mostly
+write code or drive an agent, take DFlash2; if you mostly write prose, take MTP.
+Both produce clean output and both call tools correctly — verified with a weather
+tool and a `Bash` tool, both returning `finish_reason: tool_calls`.
+
+### One honest caveat
+
+At `temperature=0` the two drafters do **not** produce the same text. MTP is
+bit-identical across restarts. DFlash2 is also deterministic per configuration —
+the same `p_min` gives the same bytes — but its code output differs from MTP's in
+about 12 % of characters, and prose differs much more. Both are coherent and
+valid; the diff is a different third test case, not broken code.
+
+The cause is the hybrid SSM state: 30 of 40 layers are Gated DeltaNet, and after
+a rejected draft the recurrent state has to be rolled back exactly. Our build
+supports that (`n_rs_seq = n_max`), and the byte-identical repeats suggest it is
+consistent. But "consistent" is not "identical to non-speculative greedy". If you
+need exact reproducibility against a non-speculative baseline, use MTP or no
+drafter.
+
+Finally, a full NVFP4 stack reports only **+2 %** for the same drafter (49.1 vs
+48.1 tok/s), so treat DFlash2 as a Q8/code lever, not a universal one.
 
 ---
 
@@ -418,7 +467,7 @@ cmake --build build -j20
 # 2. Fetch the model (2 shards + vision projector)
 #    from the Qwen4-35B-A3B repo, folder UD-Q8_K_XL, plus mmproj-F16.gguf
 
-# 3. Install the unit
+# 3. Install the unit (MTP; for code use qwen4-llama-dflash2.service instead)
 mkdir -p ~/.config/systemd/user
 cp qwen4-llama.service ~/.config/systemd/user/
 # adjust the paths inside, then:
@@ -443,6 +492,14 @@ python3 bench_step.py prefill86
 python3 bench_step.py cache       # prefix cache A/B
 ```
 
+`bench_drafter.py` reproduces the §5 table. One prompt per call; restart the
+server between configurations so the comparison is clean:
+
+```bash
+python3 bench_drafter.py code     # 400 tokens, temperature 0
+python3 bench_drafter.py prose
+```
+
 Each step first waits until the server reports `requests_processing 0`, so a
 measurement never collides with real work. Prefill prompts carry a random nonce,
 which guarantees they are cold. All runs use `temperature=0` and leave the server
@@ -458,7 +515,8 @@ parallel — that is what made the client crash.
 | Idea | Why not |
 |---|---|
 | `--spec-draft-n-max 2` | measured slower than 1 |
-| DFlash2 drafter, as tested | 16–26 % acceptance at n=2/3 with `p_min 0`; prose −23 %, code +9 %. A fair test needs `n_max 7` + `p_min 0.3–0.5` |
+| DFlash2 drafter at n=2/3, `p_min 0` | that is a third of the block; 16–26 % acceptance, prose −23 %. Full width `n_max 7` + `p_min 0.4` wins on code — see §5 |
+| DFlash2 for prose | −17 % against MTP; use MTP there |
 | batch 8192 / ubatch 4096 | +2 % throughput for +9 GB RAM |
 | 1M context | 393k covers two sessions; more only costs pool |
 | NVFP4 | no quality evidence, weights changed |
@@ -472,16 +530,18 @@ Honesty belongs in a recipe:
 1. **The vLLM numbers come from foreign hardware.** Same device, same model,
    different prompts. Their 9.6k TTFT is measured; the tok/s figure is that
    measurement divided by prompt length.
-2. **The prefix-cache fix is proven in a lab test, not yet in daily use.** The
-   mechanism is solid (48,587 → 383 tokens). In our deployment the proxy still
-   strips tool schemas on compaction, which changes the system block and forces a
-   cold prefill — the last four compactions ran cold (38.7 s for 63k tokens).
-   Keeping the tools is the fix; it is not deployed yet.
+2. **The prefix-cache fix is deployed but not yet observed in the wild.** The
+   mechanism is solid (48,587 → 383 tokens in the lab). The proxy used to strip
+   tool schemas on compaction, which changed the system block and forced a cold
+   prefill — the last four compactions ran cold (38.7 s for 63k tokens). Keeping
+   the tools is the fix and it is now running; the next real compaction has to
+   prove it by finishing in a few seconds instead of ~39 s.
 3. **The 15 % prefill utilization is arithmetic**, not a profiler capture. Tensor
    sizes come from the GGUF, bandwidth from the datasheet.
 4. **MTP acceptance varies a lot**: median 85 % over 263 measurements, but p10
-   59 % and p90 95 %. We did not break the data down by task type, so the only
-   safe conclusion is the mean of 1.88 tokens per forward pass.
+   59 % and p90 95 %. In our own benchmarks it is 97 % on code and 69 % on prose,
+   which is exactly why DFlash2 helps one and hurts the other. The mean of 1.88
+   tokens per forward pass is the safe summary.
 5. **The Basalt numbers are not Qwen4.** They are Qwen3.8-Flash-Next — the
    architecture Qwen4 is based on — on a community Arm port, with a different
    pack format. Close enough to be interesting, not close enough to quote as
