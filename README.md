@@ -4,6 +4,8 @@ Everything below was measured on one machine, with one build, using the flags in
 this document. Where a number is estimated, computed, or borrowed from someone
 else's hardware, it says so.
 
+*Deutsche Fassung: [README.de.md](README.de.md)*
+
 **Bottom line:** 58 GiB of Q8 weights, 393k tokens of context, **48 tok/s
 single-stream**, **98 tok/s across four parallel streams**, **2,177 tok/s
 prefill at 8k context (1,962 at 86k)**, 36 s load time — on 121 GiB of shared
@@ -15,7 +17,7 @@ LPDDR5X, with no HBM anywhere.
    nearly doubles decode throughput. Without it this model runs at ~25 tok/s.
 2. **Prefill is kernel-bound, not bandwidth-bound.** The GPU reaches only 15 % of
    the bandwidth ceiling; the tensor cores sit idle most of the time. That is why
-   flags stop helping and a different engine (vLLM) wins 2–2.6×.
+   flags stop helping and a different engine (vLLM) wins ~1.9–2.5×.
 3. **One appended sentence in the system prompt can cost you 48 seconds.**
    It invalidates llama.cpp's KV cache from byte 0. The same text at the end of
    the last user message keeps the cache warm and finishes in 0.6 s.
@@ -27,15 +29,15 @@ LPDDR5X, with no HBM anywhere.
 | Metric | Value | Notes |
 |---|---|---|
 | Decode, 1 stream | **47–49 tok/s** | MTP on, mean len 1.88 |
-| Decode, 4 streams | **98.6 tok/s** aggregate | scales linearly |
+| Decode, 4 streams | **98.6 tok/s** aggregate | 2.1× single stream |
 | Prefill, 8k prompt | **2,177 tok/s** | batch 4096 / ubatch 2048 |
 | Prefill, 33k prompt | **2,080 tok/s** | -5 % from 8k |
 | Prefill, 86k prompt | **1,962 tok/s** | -10 % from 8k, 44.9 s |
 | Prefill ceiling (bandwidth) | ~13,800 tok/s | theoretical |
 | Cold start, real 86.7k turn | **48.5 s** | benchmark at 86k: 44.9 s; was 66.9 s before tuning |
 | Model load time | 36.1 s | warm page cache |
-| Context | 393,216 tokens, unified | 2 slots, each up to the full pool |
-| Memory | ~100 of 121 GiB in use | ~20 GiB available |
+| Context | 393,216 tokens, unified | one shared pool across 2 slots |
+| Memory | ~105 of 121 GiB in use | 11–20 GiB available |
 | Power / temperature | 36–65 W / 67 °C | 2,522 of 3,003 MHz |
 | MTP acceptance | median 0.85 (p10 0.59, p90 0.95) | n=263 measurements |
 
@@ -179,7 +181,7 @@ hit too rarely, and verification overhead grows.
 
 **And:** a separate block drafter (DFlash2) runs, but lost to MTP in our test:
 
-| Drafter | Prose, 512 tok | Code, 347 tok | Acceptance |
+| Drafter | Prose, 512 tok | Code, 347 tok | Acceptance (prose / code) |
 |---|---|---|---|
 | MTP, n=1 | **48.4 tok/s** | 53.9 tok/s | 67.5 / 92.8 % |
 | DFlash2, n=3 | 37.1 | **58.8** | 16.4 / 47.9 % |
@@ -230,7 +232,7 @@ and tools. So treat 1,800–2,000 tok/s as the honest range at that length.
 The reason is llama.cpp's MoE path: one small GEMM per layer per expert. With
 256 experts × 41 layers that is **~10,500 tiny matrix multiplies** per chunk
 (each around 64×512×2048). They barely occupy the tensor cores. vLLM fuses the
-same work into a single MoE kernel and therefore reaches 2–2.6× the throughput.
+same work into a single MoE kernel and therefore reaches ~1.9–2.5× the throughput.
 
 Ruled out by measurement:
 
@@ -277,7 +279,7 @@ Request A (cold)                48,587 tokens → 24.3 s
 Request B (A + 383-token tail)  48,970 tokens →  0.6 s   (only 383 recomputed)
 ```
 
-46× faster, 127× fewer computed tokens. Change the system prompt instead — even
+~40× faster, 127× fewer computed tokens. Change the system prompt instead — even
 by appending a single sentence — and the cache is invalid from byte 0, forcing a
 full re-evaluation. On a real ~88k compaction that was the difference between
 0.6 s (cache hit) and 40–48 s (cold).
@@ -333,7 +335,7 @@ into our own numbers.
 
 | | llama.cpp Q8 (here) | vLLM FP8 | vLLM NVFP4 |
 |---|---|---|---|
-| Prefill | 2,177 tok/s @8k | ~4,090 | **~5,376** |
+| Prefill, 8–9.6k prompt | 2,177 tok/s @8k | ~4,090 | **~5,376** |
 | Decode, 1 stream | **47–49** | 42.2 | 48.1 |
 | Decode, 4 streams | 98.6 | 102.1 | **140.9** |
 | TTFT, cold ~9.6k prompt | ~4.4 s | 2.36 s | **1.79 s** |
@@ -471,8 +473,10 @@ Honesty belongs in a recipe:
    different prompts. Their 9.6k TTFT is measured; the tok/s figure is that
    measurement divided by prompt length.
 2. **The prefix-cache fix is proven in a lab test, not yet in daily use.** The
-   mechanism is solid (48,587 → 383 tokens), the effect on real compaction is
-   being verified in production right now.
+   mechanism is solid (48,587 → 383 tokens). In our deployment the proxy still
+   strips tool schemas on compaction, which changes the system block and forces a
+   cold prefill — the last four compactions ran cold (38.7 s for 63k tokens).
+   Keeping the tools is the fix; it is not deployed yet.
 3. **The 15 % prefill utilization is arithmetic**, not a profiler capture. Tensor
    sizes come from the GGUF, bandwidth from the datasheet.
 4. **MTP acceptance varies a lot**: median 85 % over 263 measurements, but p10

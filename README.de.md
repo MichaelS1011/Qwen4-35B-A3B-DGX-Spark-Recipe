@@ -20,15 +20,15 @@ ohne HBM.
 | Größe | Wert | Anmerkung |
 |---|---|---|
 | Decode, 1 Stream | **47–49 tok/s** | MTP aktiv, mean len 1,88 |
-| Decode, 4 Streams | **98,6 tok/s** aggregiert | lineare Skalierung |
+| Decode, 4 Streams | **98,6 tok/s** aggregiert | 2,1× Single-Stream |
 | Prefill, 8k Prompt | **2.177 tok/s** | batch 4096 / ubatch 2048 |
 | Prefill, 33k Prompt | **2.080 tok/s** | −5 % gegenüber 8k |
 | Prefill, 86k Prompt | **1.962 tok/s** | −10 % gegenüber 8k, 44,9 s |
 | Prefill-Decke (Bandbreite) | ~13.800 tok/s | theoretisch, nicht erreichbar |
 | Kaltstart, echter 86,7k-Turn | **48,5 s** | Benchmark bei 86k: 44,9 s; vorher 66,9 s |
 | Modell-Ladezeit | 36,1 s | von Platte, warm |
-| Kontext | 393.216 Token, unified | 2 Slots, je bis 393k |
-| Speicher | ~100 von 121 GB belegt | 20 GB frei |
+| Kontext | 393.216 Token, unified | ein gemeinsamer Pool für 2 Slots |
+| Speicher | ~105 von 121 GB belegt | 11–20 GB verfügbar |
 | Leistung / Temperatur | 36–65 W / 67 °C | 2.522 von 3.003 MHz |
 | MTP-Trefferquote | Median 85 % (p10 59, p90 95) | mean len 1,78–1,95, n=263 |
 
@@ -171,7 +171,7 @@ Token treffen zu selten, und der Prüfaufwand steigt.
 **Und:** ein separater Block-Drafter (DFlash2) läuft, verliert in unserem Test aber
 gegen MTP:
 
-| Drafter | Prosa, 512 Tok | Code, 347 Tok | Acceptance |
+| Drafter | Prosa, 512 Tok | Code, 347 Tok | Acceptance (Prosa / Code) |
 |---|---|---|---|
 | MTP, n=1 | **48,4 tok/s** | 53,9 tok/s | 67,5 / 92,8 % |
 | DFlash2, n=3 | 37,1 | **58,8** | 16,4 / 47,9 % |
@@ -225,7 +225,7 @@ Der Grund ist die MoE-Struktur in llama.cpp: pro Layer und Experte ein eigenes
 kleines GEMM. Bei 256 Experten × 41 Layern sind das pro Chunk **~10.500 winzige
 Matrixmultiplikationen** (je ~64×512×2048). Die beschäftigen die Tensorcores
 kaum. vLLM bündelt dieselbe Arbeit in einen fused-MoE-Kernel und kommt deshalb
-auf das 2- bis 2,6-fache.
+auf das 1,9- bis 2,5-fache.
 
 Kontrolliert und ausgeschlossen:
 
@@ -272,7 +272,7 @@ Anfrage A (kalt)              48.587 Token → 24,3 s
 Anfrage B (A + 383 Token Tail) 48.970 Token →  0,6 s   (nur 383 neu gerechnet)
 ```
 
-Faktor 46 in der Zeit, 127× weniger gerechnete Token. Wird dagegen der Systemprompt verändert — auch nur ein angehängter
+Faktor 40 in der Zeit, 127× weniger gerechnete Token. Wird dagegen der Systemprompt verändert — auch nur ein angehängter
 Satz — ist der Cache ab Byte 0 ungültig, und der komplette Verlauf wird neu
 gerechnet. Bei einer echten ~88k-Verdichtung war das der Unterschied zwischen
 **0,6 s (Cache-Treffer) und 40–48 s (kalt)**.
@@ -327,7 +327,7 @@ unseren eigenen Messwerten vermischt.
 
 | | llama.cpp Q8 (hier) | vLLM FP8 | vLLM NVFP4 |
 |---|---|---|---|
-| Prefill | 2.177 tok/s @8k | ~4.090 | **~5.376** |
+| Prefill, 8–9,6k Prompt | 2.177 tok/s @8k | ~4.090 | **~5.376** |
 | Decode 1 Stream | **47–49** | 42,2 | 48,1 |
 | Decode 4 Streams | 98,6 | 102,1 | **140,9** |
 | TTFT, kalt ~9,6k Prompt | ~4,4 s | 2,36 s | **1,79 s** |
@@ -467,8 +467,11 @@ Ehrlichkeit gehört in ein Rezept:
    Modell, andere Prompts. Der 9,6k-TTFT ist gemessen; die tok/s-Zahl ist diese
    Messung geteilt durch die Prompt-Länge.
 2. **Der Prefix-Cache-Fix ist im Labor gemessen, nicht im Dauerbetrieb.** Die
-   Mechanik ist bewiesen (48.587 → 383 Token), die Wirkung auf die echte
-   Verdichtung wird gerade im Alltag verifiziert.
+   Mechanik ist bewiesen (48.587 → 383 Token). In unserer Installation entfernt
+   der Proxy bei der Verdichtung noch die Werkzeugschemata, was den Systemblock
+   ändert und einen Kaltstart erzwingt — die letzten vier Verdichtungen liefen
+   kalt (38,7 s für 63k Token). Die Tools zu behalten ist der Fix; er ist noch
+   nicht ausgerollt.
 3. **Die 15 % Prefill-Auslastung sind eine Rechnung**, keine Profiler-Aufnahme.
    Die Tensorgrößen stammen aus dem GGUF, die Bandbreite aus dem Datenblatt.
 4. **MTP-Acceptance schwankt stark**: über 263 Messungen Median 85 %, aber
