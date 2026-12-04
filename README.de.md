@@ -1,0 +1,498 @@
+> Deutsche Originalfassung. Die maßgebliche, korrigierte Version ist
+> [`README.md`](README.md) (Englisch).
+
+# Qwen4-35B-A3B in Q8 auf einer DGX Spark (GB10) — gemessenes Rezept
+
+Ein Rezept, das nicht auf Herstellerangaben beruht, sondern auf Messungen auf einer
+einzigen Maschine. Jede Zahl hier ist auf dieser GB10 entstanden, mit dem genannten
+Build und den genannten Flags. Wo etwas geschätzt oder von fremder Hardware
+übernommen ist, steht das ausdrücklich dabei.
+
+**Ergebnis in einem Satz:** 58 GiB Gewichte in Q8, 393k Token Kontext, **48 tok/s
+Einzelstrom**, **98 tok/s bei vier parallelen Strömen**, **2.177 tok/s Prefill bei
+8k (1.962 bei 86k)**, 36 s Ladezeit — auf 121 GB gemeinsamem LPDDR5X-Speicher,
+ohne HBM.
+
+---
+
+## 1. Kurzfassung
+
+| Größe | Wert | Anmerkung |
+|---|---|---|
+| Decode, 1 Stream | **47–49 tok/s** | MTP aktiv, mean len 1,88 |
+| Decode, 4 Streams | **98,6 tok/s** aggregiert | lineare Skalierung |
+| Prefill, 8k Prompt | **2.177 tok/s** | batch 4096 / ubatch 2048 |
+| Prefill, 33k Prompt | **2.080 tok/s** | −5 % gegenüber 8k |
+| Prefill, 86k Prompt | **1.962 tok/s** | −10 % gegenüber 8k, 44,9 s |
+| Prefill-Decke (Bandbreite) | ~13.800 tok/s | theoretisch, nicht erreichbar |
+| Kaltstart, echter 86,7k-Turn | **48,5 s** | Benchmark bei 86k: 44,9 s; vorher 66,9 s |
+| Modell-Ladezeit | 36,1 s | von Platte, warm |
+| Kontext | 393.216 Token, unified | 2 Slots, je bis 393k |
+| Speicher | ~100 von 121 GB belegt | 20 GB frei |
+| Leistung / Temperatur | 36–65 W / 67 °C | 2.522 von 3.003 MHz |
+| MTP-Trefferquote | Median 85 % (p10 59, p90 95) | mean len 1,78–1,95, n=263 |
+
+---
+
+## 2. Hardware und Software
+
+| | |
+|---|---|
+| Gerät | NVIDIA DGX Spark, GB10 (Grace-Blackwell, aarch64) |
+| Speicher | 121 GiB nutzbar, LPDDR5X, **273 GB/s**, kein HBM |
+| CPU | 20 Kerne (Arm) |
+| OS | Ubuntu 24.04.5 LTS, Kernel 7.0.0-1025-nvidia |
+| Treiber | 580.178.04 |
+| CUDA | 13.0 |
+| llama.cpp | `1.1.1-dev`, Commit `1579b02` |
+| Build | `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=121 -DCMAKE_BUILD_TYPE=Release`, cmake 3.28.3 |
+
+Der entscheidende Punkt der Hardware: **kein HBM**. Die 273 GB/s sind der
+Flaschenhals für alles, was pro Token die Gewichte liest — und der Grund, warum
+dieses Modell hier nur mit einem MoE-und-MTP-Trick schnell wird.
+
+---
+
+## 3. Das Modell
+
+`Qwen4-35B-A3B`, Unsloth Dynamic **UD-Q8_K_XL**, zwei Shards:
+
+```
+Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf   40,5 GB
+Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf   21,8 GB
+mmproj-F16.gguf                                  Vision-Projektor
+```
+
+Zusammen **62,3 GB auf Platte = 58,0 GiB Gewichte**.
+
+Wichtige Metadaten (aus dem GGUF gelesen):
+
+| | |
+|---|---|
+| Blöcke | 41 |
+| Experten | 256, davon **8 aktiv** pro Token |
+| Embedding | 2048 |
+| Attention-Heads | 16, KV-Heads 2 |
+| Key-/Value-Länge | 256 |
+| Trainierter Kontext | 1.048.576 |
+| `qwen4exp.attention.indexer.top_k` | **2048** |
+
+### Warum Q8
+
+Weil es die Qualitätsvariante ist und auf dieser Maschine passt. Die Rechnung:
+
+```
+58,0 GiB Gewichte
+− 20,3 GiB PLE-Tabelle   (wird indexiert, nicht pro Token gelesen)
+−  4,3 GiB dichte Teile
+= 33,4 GiB Experten
+```
+
+Pro Token werden also gelesen:
+
+```
+4,3 GiB (dicht) + 33,4 GiB × 8/256 (Experten) = 5,34 GiB  (= 5,74 GB)
+5,74 GB / 273 GB/s = 21,0 ms  →  Decke 47,6 tok/s
+```
+
+Mit MTP (siehe unten) hebt sich das theoretisch auf ~90 tok/s, weil ein
+Vorwärtspass im Schnitt 1,88 Token liefert. Gemessen werden 47–49 — also rund
+**54 % dieser Decke**. Der Rest geht an KV-Reads, Sampling, Scheduling und die
+Tatsache, dass die 273 GB/s ein Datenblattwert sind; real erreichbar sind auf
+LPDDR5X eher 200–240 GB/s, womit die Lücke kleiner wird.
+
+---
+
+## 4. Der Startbefehl
+
+Die vollständige Unit liegt als [`qwen4-llama.service`](qwen4-llama.service) bei.
+
+```
+llama-server \
+  -m .../UD-Q8_K_XL-00001-of-00002.gguf \
+  --mmproj .../mmproj-F16.gguf \
+  --alias Qwen4-35B-A3B \
+  -ngl 99 \
+  --ctx-size 393216 --parallel 2 --kv-unified \
+  --batch-size 4096 --ubatch-size 2048 \
+  --cache-ram 24576 \
+  --jinja --flash-attn on --lazy-mode off \
+  --spec-type draft-mtp --spec-draft-n-max 1 \
+  --threads 20 --host 0.0.0.0 --port 8000 --metrics
+```
+
+### Jede Zeile, und warum sie so aussieht
+
+| Flag | Warum |
+|---|---|
+| `-ngl 99` | alles auf die GPU; bei unified memory ist das der einzige sinnvolle Wert |
+| `--ctx-size 393216` | 384k Token Pool. Kostet beim Start RAM, nicht pro Anfrage |
+| `--parallel 2` | zwei Slots. 4 Ströme gehen trotzdem (Queue), 2 reichen fürs Aggregat |
+| `--kv-unified` | **Pflicht** bei mehreren Slots mit langem Kontext: ein gemeinsamer KV-Pool statt fester Teilung |
+| `--batch-size 4096 --ubatch-size 2048` | der Sweetspot, siehe Tuning-Tabelle |
+| `--cache-ram 24576` | 24 GB KV-Zustände im Host-RAM; macht Folgeanfragen zum Cache-Treffer |
+| `--jinja` | nötig für Tool-Calling und die Denk-Steuerung |
+| `--flash-attn on` | ohne FA ist Prefill deutlich langsamer |
+| `--lazy-mode off` | auf der GB10 gemessen besser; `on` kostet Durchsatz |
+| `--spec-type draft-mtp --spec-draft-n-max 1` | MTP mit **einem** Draft-Token. `2` ist langsamer |
+| `--threads 20` | alle Kerne |
+
+### Tuning, das etwas gebracht hat
+
+| Änderung | Prefill (8k) | Kaltstart 86k | RAM |
+|---|---|---|---|
+| Ausgangszustand (131k ctx, 1 Slot) | 1.728–1.742 tok/s | 66,9 s | — |
+| **393k ctx + `--kv-unified` + b4096/ub2048** | **2.177** | **44,9 s** | ~100 GB |
+| zusätzlich b8192/ub4096 | im A/B-Lauf +2 % | — | +9 GB → **verworfen** |
+
+Der Sprung kommt nicht von der Kontextgröße, sondern von `--kv-unified` und der
+Ubatch-Größe: größere Ubatch heißt mehr Token pro Kernel-Aufruf, und Prefill ist
+auf dieser Maschine kernel-gebunden, nicht bandbreitengebunden (siehe §6).
+
+---
+
+## 5. Was MTP bringt — und was nicht
+
+MTP (Multi-Token Prediction) ist hier kein Gimmick, sondern der halbe Decode.
+Das Modell sagt das nächste Token voraus, der Server prüft mehrere auf einmal:
+
+```
+n = 263 Messungen
+draft acceptance: median 0,85 | p10 0,59 | p90 0,95
+mean len:         1,78–1,95
+```
+
+Praktisch: **jeder Vorwärtspass liefert ~1,9 Token**. Ohne MTP läge der Decode
+bei ~25 tok/s. Mit MTP bei 47–49.
+
+**Aber:** `--spec-draft-n-max 2` ist messbar schlechter als `1`. Zwei geratene
+Token treffen zu selten, und der Prüfaufwand steigt.
+
+**Und:** ein separater Block-Drafter (DFlash2) läuft, verliert in unserem Test aber
+gegen MTP:
+
+| Drafter | Prosa, 512 Tok | Code, 347 Tok | Acceptance |
+|---|---|---|---|
+| MTP, n=1 | **48,4 tok/s** | 53,9 tok/s | 67,5 / 92,8 % |
+| DFlash2, n=3 | 37,1 | **58,8** | 16,4 / 47,9 % |
+| DFlash2, n=2 | 38,0 | 55,8 | 25,9 / 59,5 % |
+
+Das ist nicht die ganze Geschichte, und dieses Rezept sollte nicht so tun als ob.
+Der DFlash2-Drafter ist darauf trainiert, einen **Block von 8** zu denoisen
+(`dflash.block_size = 8` im GGUF), daraus folgen maximal 7 Draft-Token. Getestet
+haben wir mit 2 und 3 — einem Drittel des Blocks — und mit
+`--spec-draft-p-min 0`, also ohne Konfidenz-Schwelle. Beides verändert die
+Verteilung, aus der der Drafter sampelt.
+
+Community-Ergebnisse mit den fehlenden Teilen sind deutlich besser: in derselben
+Architekturfamilie erreicht `--spec-draft-p-min 0.5 --spec-draft-n-max 14`
+71 % Acceptance (gegenüber 54 % bei `p_min 0.3`) und 113 tok/s auf HTML/JS —
+während **kurzer Chat langsamer wird** (44 tok/s gegen 60–66 ohne Drafter). Auf
+einem vollen NVFP4-Stack bringt derselbe Drafter nur **+2 %** gegenüber MTP
+(49,1 vs. 48,1 tok/s). Er ist also ein Hebel für Code und strukturierten Text,
+kein allgemeiner.
+
+Zwei Warnungen, bevor das jemand nachbaut: Block-Drafter brauchen einen
+Korrektheits-Fix am Hybrid-SSM-Zustand nach einem abgelehnten Draft, und dieses
+Modell ist hybrid (30 von 40 Layern sind Gated DeltaNet). Und der Gewinn hängt
+konstruktiv vom Inhalt ab. Den fairen Test — `n_max 7`, `p_min 0,3` und `0,5`,
+Code und Prosa getrennt — haben wir noch nicht gefahren.
+
+---
+
+## 6. Warum Prefill nicht schneller wird
+
+Das ist der interessanteste Teil, weil er die Grenze erklärt statt sie zu beklagen.
+
+Pro 2048er-Ubatch müssen die Gewichte einmal durch den Speicher (alle außer der
+PLE-Tabelle, die zeilenweise indexiert wird):
+
+```
+37,7 GiB = 40,5 GB pro Chunk / 273 GB/s = 148 ms  →  Decke 13.800 tok/s
+gemessen bei 33k: 2.080 tok/s  →  15 % Auslastung
+```
+
+Zwei Einschränkungen derselben Messung, damit die Zahl nicht zu gut aussieht:
+der Prefill fällt mit der Kontextlänge — 2.177 tok/s bei 8k, 2.080 bei 33k, 1.962
+bei 86k. Und derselbe 86k-Prompt ergab zweimal gemessen 1.962 tok/s (44,9 s) als
+nackter synthetischer Prompt und 1.790 tok/s (48,5 s) als echter Qoder-Turn mit
+Systemprompt und Tools. Ehrlich ist also die Spanne 1.800–2.000 tok/s.
+
+15 % Bandbreite heißt: **es ist kein Bandbreitenproblem.** Es ist Rechenzeit.
+Die erreichten ~13 TFLOP/s sind rund 10 % der BF16-Spitze der GB10.
+
+Der Grund ist die MoE-Struktur in llama.cpp: pro Layer und Experte ein eigenes
+kleines GEMM. Bei 256 Experten × 41 Layern sind das pro Chunk **~10.500 winzige
+Matrixmultiplikationen** (je ~64×512×2048). Die beschäftigen die Tensorcores
+kaum. vLLM bündelt dieselbe Arbeit in einen fused-MoE-Kernel und kommt deshalb
+auf das 2- bis 2,6-fache.
+
+Kontrolliert und ausgeschlossen:
+
+| Verdacht | Messung | Ergebnis |
+|---|---|---|
+| Thermik/Power | 36–65 W, 67 °C, 2.522/3.003 MHz | kein Limit |
+| Kontextlänge | 49,5 tok/s bei 93k vs. 47,7 bei 1k | ~4 %, irrelevant |
+| Kleine Prompts | Kosten pro Token steigen bei kurzen Prompts | Ubatch-Unterfüllung, kein Fehler |
+
+![Prefill-Durchsatz über der Prompt-Länge und der Prefix-Cache-Effekt](docs/img/chart.png)
+
+---
+
+## 7. Client-Anbindung: das, was in keinem Benchmark steht
+
+Ein Agenten-Client (hier Qoder) verhält sich anders als ein Chatfenster. Fünf
+Dinge muss man dort einstellen, sonst verschenkt man den Großteil der Leistung.
+
+### 7.1 Kontextfenster richtig setzen
+
+Der Client verdichtet den Verlauf bei ~80 % des eingetragenen Fensters. Steht
+dort 120k, wird bei **96k** zusammengefasst — mitten in der Arbeit, mehrfach pro
+Sitzung. Mit 200k passiert das erst bei ~160k. Das Fenster kostet **keinen**
+zusätzlichen RAM, weil der KV-Pool ohnehin komplett reserviert wird.
+
+### 7.2 Tool-Definitionen sind der zweite große Posten
+
+In einem Agenten-Prompt stecken 20–24k Token reine Werkzeugschemata. Auswertung
+von **186.241 Tool-Aufrufen** aus 29.021 gespeicherten Nachrichten: 14 der
+Werkzeuge wurden **nie oder fast nie** benutzt (VideoGen 0, create_team_task 0,
+TaskCreate 0, NotebookEdit 0, ImageSearch 3, Monitor 6 …). Rausnehmen spart
+**5,6k Token pro Anfrage** — dauerhaft, ohne Qualitätsverlust.
+
+### 7.3 Der Prefix-Cache-Trick (der wichtigste Fund)
+
+**Regel: Zusatzanweisungen niemals in den Systemprompt schreiben. Immer ans Ende
+der letzten Nutzernachricht.**
+
+Der Grund ist der KV-Cache. llama.cpp erkennt einen Prompt wieder, wenn sein
+Anfang byte-identisch zum vorherigen ist. Gemessen auf dieser Maschine:
+
+```
+Anfrage A (kalt)              48.587 Token → 24,3 s
+Anfrage B (A + 383 Token Tail) 48.970 Token →  0,6 s   (nur 383 neu gerechnet)
+```
+
+Faktor 46 in der Zeit, 127× weniger gerechnete Token. Wird dagegen der Systemprompt verändert — auch nur ein angehängter
+Satz — ist der Cache ab Byte 0 ungültig, und der komplette Verlauf wird neu
+gerechnet. Bei einer echten ~88k-Verdichtung war das der Unterschied zwischen
+**0,6 s (Cache-Treffer) und 40–48 s (kalt)**.
+
+Wer also eine Zusammenfassung, eine Sprachvorgabe oder eine Formatregel in den
+Agenten-Prompt injiziert, hängt sie an die letzte Nachricht:
+
+```python
+def regel_anhaengen(payload, regel):
+    """Regel ans ENDE der letzten Nutzernachricht - nicht in den Systemprompt.
+    Sonst bricht der Prefix und llama.cpp evaluiert den Verlauf neu."""
+    for m in reversed(payload.get("messages") or []):
+        if m.get("role") != "user":
+            continue
+        if isinstance(m.get("content"), str):
+            m["content"] = m["content"].rstrip() + regel
+            return True
+        if isinstance(m.get("content"), list):
+            m["content"].append({"type": "text", "text": regel})
+            return True
+    return False
+```
+
+Dieselbe Falle gilt für Werkzeugschemata: sie stehen bei Qwen im Systemblock.
+Sie bei der Verdichtung wegzulassen spart 15k Token, bricht aber den Prefix und
+kostet dadurch 40 s. **Drinlassen ist schneller als weglassen.**
+
+### 7.4 Verdichtung selbst
+
+Eine Verdichtung braucht kein Denken. `enable_thinking=false` und ein hartes
+`max_tokens` machen aus einem minutenlangen Nachdenken eine 5-Sekunden-Sache.
+Die Qualität der Zusammenfassung ändert sich dadurch nicht messbar.
+
+### 7.5 Denkblöcke nicht zurückspiegeln
+
+Der Server warnt beim Start selbst: *„chat template supports preserving reasoning,
+it is enabled by default (may use more tokens, disable via `--no-reasoning-preserve`)"*.
+In einem Agenten-Loop mit 20 Turns heißt das: die Denkblöcke aller vorherigen
+Turns wandern bei jeder Anfrage wieder in den Prompt. Abschalten — entweder per
+Flag am Server oder im Client (`preserve_thinking=false`). Das spart je nach
+Modell 10–30 % Prompt und wirkt damit auch auf jede Verdichtung.
+
+---
+
+## 8. Wie es sich vergleicht: vLLM, Basalt und wo die Lücke wirklich sitzt
+
+Alles in diesem Abschnitt kommt von **fremden Rechnern** — identische Hardware,
+identisches Modell, wo angegeben. Es ist als fremde Zahl markiert und nicht mit
+unseren eigenen Messwerten vermischt.
+
+### 8.1 Dasselbe Modell, drei Runtimes
+
+| | llama.cpp Q8 (hier) | vLLM FP8 | vLLM NVFP4 |
+|---|---|---|---|
+| Prefill | 2.177 tok/s @8k | ~4.090 | **~5.376** |
+| Decode 1 Stream | **47–49** | 42,2 | 48,1 |
+| Decode 4 Streams | 98,6 | 102,1 | **140,9** |
+| TTFT, kalt ~9,6k Prompt | ~4,4 s | 2,36 s | **1,79 s** |
+| KV-Pool | 393k, 2 Slots | 3,15 Mio. Token | 3,58 Mio. Token |
+| Gewichte | 58,0 GiB | 40,7 GiB | 24,8 GiB |
+| RAM frei am Tiefpunkt | 11 GB | 33 GB | 40 GB |
+| Qualität | Q8, unverändert | FP8, unverändert | **umgerechnet, ohne Evals** |
+
+Die ehrliche Einordnung: **Single-Stream ist Gleichstand.** Unsere 47–49 tok/s
+gegen deren 48,1 liegen im Rauschen. Die Lücken sind Prefill (2–2,5×) und vier
+Ströme (+43 %), und beide kommen aus derselben Ursache: NVFP4 liest 24,8 GiB pro
+Token, wir 58. Das ist die Physik aus §3, kein Tuning-Fehler.
+
+Zwei nützliche Bestätigungen aus deren Messungen:
+
+- **MTP-Tiefe 1 ist auf der GB10 richtig.** Deren Sweep: MTP aus → 30,6 tok/s,
+  MTP 1 → 41–43, **MTP 3 → 35,0** (und 81,5 aggregiert bei vier Strömen,
+  *schlechter* als ganz ohne MTP). Die Box ist bandbreitenbegrenzt, jeder
+  zusätzliche Draft-Token kostet einen vollen Verify-Pass. Unser `n_max 1` ist
+  kein Kompromiss, sondern das Optimum.
+- **Die 20,5-GB-N-Gram-Tabelle kostet ~33 GiB des Budgets** im Unified Memory.
+  Deshalb lagern sie sie auf Platte aus (`--engram-config
+  '{"disk_offload":true}'`) und bekommen 5,3× mehr KV bei −1,5 % Decode. Das
+  llama.cpp-Äquivalent ist `--lazy-mode on`.
+
+### 8.2 Eine dritte Engine: Basalt
+
+Basalt ist eine Blackwell-native Engine, die MoE-Experten resident hält. Sie fährt
+nicht diesen Checkpoint, sondern **Qwen3.8-Flash-Next** — die Architektur, auf der
+Qwen4 aufbaut (40 Layer = 10 Blöcke aus 3 Gated DeltaNet + 1 Sparse-Attention-
+Layer). Auf einem GB10-Fork:
+
+| Workload, ein Strom | 8k Kontext | 262k Kontext |
+|---|---|---|
+| Chat | 59,8 tok/s | 58,5 |
+| Code | 83,6 | 82,0 |
+| Agent (Tool-Calls) | 79,2 | 78,5 |
+
+Ein zweiter Nutzer auf einer anderen GB10-Box meldet 77,6 Code / 60,5 Prosa /
+99,9 langes Coding bei ~74 % Acceptance. **Der Decode fällt von 8k auf 262k
+praktisch nicht ab** — genau die Form, die ein Agenten-Client braucht.
+
+Als Richtung behandeln, nicht als Drop-in: Es ist ein Fork eines Arm-Ports, es
+nutzt ein eigenes Pack-Format statt GGUF, und die Zahlen gelten für einen anderen
+(wenn auch eng verwandten) Checkpoint. Das A/B desselben Autors gegen vLLM zeigt
+außerdem vLLM vorn bei vier gleichzeitigen kurzen Ausgaben — „schneller" hängt
+also von der Last ab.
+
+### 8.3 Was das für ein Q8-Rezept bedeutet
+
+Wer maximale Qualität pro Token auf einer Spark will und ~48 tok/s akzeptiert,
+ist mit diesem Rezept am physikalischen Limit: 5,74 GB pro Token gegen 273 GB/s
+sind 98 % der Datenblatt-Bandbreite. Da ist nichts mehr zu tunen.
+
+Wer Durchsatz will, dessen Hebel sind **Bytes pro Token**, nicht Flags: NVFP4
+(24,8 GiB) verdoppelt ungefähr den Vier-Stream-Durchsatz und halbiert die
+Prefill-Zeit. Das ist ein anderes Rezept mit einer anderen Qualitätsaussage, und
+es sollte auch so gemessen werden.
+
+Für ein Rezept, das „Q8 = Qualitätsvariante" verspricht, wäre NVFP4 ein Bruch:
+die Expertengewichte werden umgerechnet, und es gibt für diese Variante keine
+veröffentlichten Qualitätsmessungen.
+
+Bekannte Fallstricke des vLLM-Wegs auf der GB10 (aus der Referenz, nicht selbst
+getestet): die Engram-Tabelle (20,5 GB) zählt gegen `--gpu-memory-utilization`
+und muss mit `{"disk_offload":true}` ausgelagert werden; NVFP4-KV scheitert auf
+SM12x, `--kv-cache-dtype fp8` ist der Ausweg; und **die Maschine friert bei
+Speicherdruck ein, statt sauber OOM zu melden** — 0,62–0,68 Utilisierung plus
+ein externer Memguard, der unter 6 GB frei den Cache leert und unter 10 GB den
+Server beendet.
+
+---
+
+## 9. Reproduzieren
+
+```bash
+# 1. llama.cpp bauen
+git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
+cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=121 -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j20
+
+# 2. Modell laden (2 Shards + Vision)
+#    aus dem Qwen4-35B-A3B-Repo, Ordner UD-Q8_K_XL, plus mmproj-F16.gguf
+
+# 3. Unit anlegen
+mkdir -p ~/.config/systemd/user
+cp qwen4-llama.service ~/.config/systemd/user/
+# Pfade in der Unit anpassen, dann:
+systemctl --user daemon-reload
+systemctl --user enable --now qwen4-llama
+
+# 4. Prüfen
+curl -s localhost:8000/v1/models
+curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen4-35B-A3B","messages":[{"role":"user","content":"Sag nur: ok"}],"max_tokens":8}'
+```
+
+### Messen statt glauben
+
+`bench_step.py` erzeugt jede Zahl oben — ein Schritt pro Aufruf:
+
+```bash
+python3 bench_step.py decode      # ein Strom, 300 Token
+python3 bench_step.py prefill8    # 8k Prompt, kalt
+python3 bench_step.py prefill33
+python3 bench_step.py prefill86
+python3 bench_step.py cache       # Prefix-Cache A/B
+```
+
+Jeder Schritt wartet zuerst, bis der Server `requests_processing 0` meldet —
+eine Messung kollidiert also nie mit echter Arbeit. Die Prefill-Prompts tragen
+einen Zufalls-Nonce, damit sie garantiert kalt sind. Alle Läufe mit
+`temperature=0`, Server nicht neu starten (sonst ist der Cache leer). Zwischen
+den Schritten Pause lassen und nicht parallel feuern.
+
+![Die Messläufe, einzeln nacheinander](docs/img/terminal.png)
+
+---
+
+## 10. Was wir bewusst nicht machen
+
+| Idee | Warum nicht |
+|---|---|
+| `--spec-draft-n-max 2` | gemessen langsamer als 1 |
+| DFlash2-Drafter, wie getestet | 16–26 % Acceptance bei n=2/3 mit `p_min 0`; Prosa −23 %, Code +9 %. Ein fairer Test braucht `n_max 7` + `p_min 0,3–0,5` |
+| batch 8192 / ubatch 4096 | +2 % Durchsatz für +9 GB RAM |
+| 1M Kontext | 393k reichen für zwei Sessions; mehr kostet nur Pool |
+| NVFP4 | keine Qualitätsbelege, Gewichte verändert |
+
+---
+
+## 11. Was hier nicht belegt ist
+
+Ehrlichkeit gehört in ein Rezept:
+
+1. **Die vLLM-Zahlen sind von fremder Hardware.** Gleiches Gerät, gleiches
+   Modell, andere Prompts. Der 9,6k-TTFT ist gemessen; die tok/s-Zahl ist diese
+   Messung geteilt durch die Prompt-Länge.
+2. **Der Prefix-Cache-Fix ist im Labor gemessen, nicht im Dauerbetrieb.** Die
+   Mechanik ist bewiesen (48.587 → 383 Token), die Wirkung auf die echte
+   Verdichtung wird gerade im Alltag verifiziert.
+3. **Die 15 % Prefill-Auslastung sind eine Rechnung**, keine Profiler-Aufnahme.
+   Die Tensorgrößen stammen aus dem GGUF, die Bandbreite aus dem Datenblatt.
+4. **MTP-Acceptance schwankt stark**: über 263 Messungen Median 85 %, aber
+   p10 59 % und p90 95 %. Nach Aufgabentyp haben wir nicht ausgewertet; belastbar
+   ist nur der Mittelwert von 1,88 Token pro Vorwärtspass.
+5. **Die Basalt-Zahlen sind nicht Qwen4.** Sie gelten für Qwen3.8-Flash-Next —
+   die Architektur, auf der Qwen4 aufbaut — auf einem Community-Arm-Port mit
+   eigenem Pack-Format. Nah genug, um interessant zu sein; nicht nah genug, um
+   sie als Leistung dieses Modells zu zitieren.
+
+---
+
+## 12. Quellen
+
+- llama.cpp — https://github.com/ggml-org/llama.cpp (Commit `1579b02`)
+- Qwen4-35B-A3B GGUF (Unsloth Dynamic Q8_K_XL)
+- Referenz-Rezept vLLM FP8/NVFP4 auf GB10: https://github.com/tonyd2wild/Qwen4-35B-A3B-DGX-Spark
+- vLLM Tag-0-Support und Architekturhinweise: https://vllm.ai/blog/2026-12-04-qwen4-35b-a3b
+- N-Gram-Tabelle, Page-Cache und Row-Lookup: https://importstatic.com/ai/qwen4-35b-a3b-engram-ssd-memory
+- Basalt-Engine: https://github.com/jesdga95/basalt — GB10-Port und Messungen: https://github.com/dingzhao100/basalt-arm-sm121-dgxspark
+- DFlash mit `p_min` auf GB10 (llama.cpp): https://github.com/phuongncn/qwen3.6-27b-speedhack-gx10-dgx-spark
+- NVIDIA DGX Spark / GB10 Datenblatt (273 GB/s, 128 GB unified)
+
+---
+
+*Alle Messungen auf einer DGX Spark GB10, Ubuntu 24.04.5, llama.cpp 1.1.1-dev,
+Dezember 2026. Kein Hersteller hat dieses Dokument bezahlt oder geprüft.*

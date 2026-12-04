@@ -1,0 +1,55 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; background: #0b0d10; }
+  .wrap { width: 1520px; padding: 36px 40px; box-sizing: border-box; }
+  .win {
+    border-radius: 14px; overflow: hidden;
+    background: #12161c; border: 1px solid #232b36;
+    box-shadow: 0 24px 60px rgba(0,0,0,.55);
+    font-family: "SF Mono", Menlo, monospace;
+  }
+  .bar {
+    height: 44px; background: #1a2029; display: flex; align-items: center;
+    padding: 0 16px; gap: 8px; border-bottom: 1px solid #232b36;
+  }
+  .dot { width: 12px; height: 12px; border-radius: 50%; }
+  .r { background: #ff5f57; } .y { background: #febc2e; } .g { background: #28c840; }
+  .title { margin-left: 14px; color: #7d8896; font: 13px -apple-system, sans-serif; }
+  .head {
+    padding: 13px 22px; color: #5d6b7d; font: 12.5px -apple-system, sans-serif;
+    border-bottom: 1px solid #1b212a;
+  }
+  .head b { color: #93a1b3; font-weight: 600; }
+  .term { padding: 16px 22px 24px; font-size: 19px; line-height: 1.6; color: #c9d4e2; white-space: pre; }
+  .cmd { color: #6ea8fe; }
+  .lbl { color: #8b98a9; }
+  .num { color: #7ee787; font-weight: 600; }
+  .warm { color: #ffd479; font-weight: 600; }
+  .note { color: #4f5a68; }
+</style>
+</head>
+<body>
+<div class="wrap"><div class="win">
+  <div class="bar"><div class="dot r"></div><div class="dot y"></div><div class="dot g"></div><div class="title">spark-c2fb — qwen4 measurement</div></div>
+  <div class="head"><b>DGX Spark GB10</b> · Qwen4-35B-A3B UD-Q8_K_XL · llama.cpp 1.1.1-dev (1579b02) · sequential: one request at a time, pause between steps</div>
+  <div class="term"><span class="cmd">$ python3 bench_step.py decode</span>
+<span class="lbl">DECODE 1 Stream     </span> <span class="num">47.6 tok/s</span><span class="note">   (300 tok in 7.3 s)</span>
+
+<span class="cmd">$ python3 bench_step.py prefill8</span>
+<span class="lbl">PREFILL    8.0k     </span> <span class="num">2177 tok/s</span><span class="note">   (8038 tok in 5.1 s)</span>
+
+<span class="cmd">$ python3 bench_step.py prefill33</span>
+<span class="lbl">PREFILL   33.1k     </span> <span class="num">2080 tok/s</span><span class="note">   (33052 tok in 16.7 s)</span>
+
+<span class="cmd">$ python3 bench_step.py prefill86</span>
+<span class="lbl">PREFILL   86.0k     </span> <span class="num">1962 tok/s</span><span class="note">   (86049 tok in 44.9 s)</span>
+
+<span class="cmd">$ python3 bench_step.py cache</span>
+<span class="lbl">CACHE A cold        </span> <span class="lbl">33195 tok</span>   <span class="warm">16.5 s</span>
+<span class="lbl">CACHE B +tail       </span> <span class="lbl">33695 tok</span>    <span class="num">0.5 s</span><span class="note">   (500 recomputed)</span></div>
+</div></div>
+</body>
+</html>

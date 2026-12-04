@@ -1,0 +1,98 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; background: #0b0d10; }
+  .page {
+    width: 1600px; box-sizing: border-box; padding: 56px 72px 40px;
+    font-family: -apple-system, "Helvetica Neue", sans-serif; color: #e6edf5;
+  }
+  h1 { margin: 0; font-size: 34px; font-weight: 650; letter-spacing: -.4px; }
+  .sub { margin-top: 10px; color: #8b98a9; font-size: 17px; }
+  .grid { display: flex; gap: 48px; margin-top: 40px; align-items: stretch; }
+  .card {
+    background: #12161c; border: 1px solid #232b36; border-radius: 14px;
+    padding: 28px 32px 26px; box-sizing: border-box;
+  }
+  .left { width: 840px; }
+  .right { flex: 1; }
+  .cap { font-size: 14px; color: #8b98a9; text-transform: uppercase; letter-spacing: 1.1px; }
+  .cap b { color: #c9d4e2; font-weight: 600; }
+  .plot { position: relative; height: 340px; margin-top: 30px; }
+  .rule { position: absolute; left: 0; right: 0; border-top: 1px solid #1e2530; }
+  .rule span { position: absolute; right: 0; top: -20px; font-size: 12.5px; color: #4f5a68; }
+  .bar { position: absolute; bottom: 0; width: 116px; border-radius: 7px 7px 0 0;
+         background: linear-gradient(180deg, #4d9fff 0%, #2f6fd0 100%); }
+  .bar.alt { background: linear-gradient(180deg, #3fb950 0%, #2b7d3a 100%); }
+  .val { position: absolute; font-size: 25px; font-weight: 650; width: 116px; text-align: center; }
+  .xlabels { display: flex; margin-top: 16px; padding-left: 44px; }
+  .xlabels span { width: 230px; text-align: center; font-size: 14px; color: #8b98a9; }
+  .foot { margin-top: 24px; color: #6b7787; font-size: 14.5px; line-height: 1.55; }
+  .foot b { color: #93a1b3; font-weight: 600; }
+  .row { display: flex; align-items: baseline; justify-content: space-between; margin-top: 30px; }
+  .row .k { font-size: 15px; color: #8b98a9; }
+  .row .v { font-size: 22px; font-weight: 600; }
+  .hbar { height: 44px; border-radius: 6px; margin-top: 10px; }
+  .h1 { background: #7a3d3d; width: 100%; }
+  .h2 { background: #2b7d3a; width: 1.6%; min-width: 12px; }
+  .small { font-size: 13.5px; color: #5d6b7d; margin-top: 8px; }
+  .badge {
+    display: inline-block; margin-top: 34px; padding: 9px 14px; border-radius: 8px;
+    background: #16241c; border: 1px solid #2b4d35; color: #7ee787; font-size: 15px;
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Prefill and prefix cache on a DGX Spark GB10</h1>
+  <div class="sub">Qwen4-35B-A3B · UD-Q8_K_XL · llama.cpp 1.1.1-dev · measured sequentially, one request at a time</div>
+
+  <div class="grid">
+    <div class="card left">
+      <div class="cap">Prefill throughput <b>vs. prompt length</b></div>
+      <div class="plot">
+        <div class="rule" style="bottom: 0"></div>
+        <div class="rule" style="bottom: 150px"><span>1000 tok/s</span></div>
+        <div class="rule" style="bottom: 300px"><span>2000 tok/s</span></div>
+
+        <div class="bar" style="left: 12px; height: 327px"></div>
+        <div class="val" style="left: 12px; bottom: 336px">2177</div>
+
+        <div class="bar" style="left: 254px; height: 312px"></div>
+        <div class="val" style="left: 254px; bottom: 321px">2080</div>
+
+        <div class="bar alt" style="left: 496px; height: 294px"></div>
+        <div class="val" style="left: 496px; bottom: 303px">1962</div>
+      </div>
+      <div class="xlabels">
+        <span>8.0k tokens</span><span>33.1k tokens</span><span>86.0k tokens</span>
+      </div>
+      <div class="foot">
+        Bandwidth ceiling at 273 GB/s: <b>~13,800 tok/s</b>. Reached: <b>15 %</b> — prefill is
+        kernel-bound (one small GEMM per expert), not bandwidth-bound.
+      </div>
+    </div>
+
+    <div class="card right">
+      <div class="cap">Prefix cache <b>on a 33k prompt</b></div>
+
+      <div class="row"><span class="k">A — cold, nothing cached</span><span class="v">16.5 s</span></div>
+      <div class="hbar h1"></div>
+      <div class="small">33,195 tokens evaluated</div>
+
+      <div class="row"><span class="k">B — same prefix + 500-token tail</span><span class="v">0.5 s</span></div>
+      <div class="hbar h2"></div>
+      <div class="small">500 tokens evaluated</div>
+
+      <div class="badge">33× faster · 98.5 % served from cache</div>
+
+      <div class="foot">
+        One appended sentence in the <b>system prompt</b> invalidates this cache from byte 0.
+        The same sentence at the end of the last user message does not.
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
