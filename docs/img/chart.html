@@ -53,24 +53,24 @@
       <div class="cap">Prefill throughput <b>vs. prompt length</b></div>
       <div class="plot">
         <div class="rule" style="bottom: 0"></div>
-        <div class="rule" style="bottom: 150px"><span>1000 tok/s</span></div>
-        <div class="rule" style="bottom: 300px"><span>2000 tok/s</span></div>
+        <div class="rule" style="bottom: 115px"><span>1000 tok/s</span></div>
+        <div class="rule" style="bottom: 231px"><span>2000 tok/s</span></div>
 
-        <div class="bar" style="left: 12px; height: 327px"></div>
-        <div class="val" style="left: 12px; bottom: 336px">2177</div>
+        <div class="bar" style="left: 12px; height: 277px"></div>
+        <div class="val" style="left: 12px; bottom: 286px">2397</div>
 
-        <div class="bar" style="left: 254px; height: 312px"></div>
-        <div class="val" style="left: 254px; bottom: 321px">2080</div>
+        <div class="bar" style="left: 254px; height: 268px"></div>
+        <div class="val" style="left: 254px; bottom: 277px">2324</div>
 
-        <div class="bar alt" style="left: 496px; height: 294px"></div>
-        <div class="val" style="left: 496px; bottom: 303px">1962</div>
+        <div class="bar alt" style="left: 496px; height: 259px"></div>
+        <div class="val" style="left: 496px; bottom: 268px">2245</div>
       </div>
       <div class="xlabels">
         <span>8.0k tokens</span><span>33.1k tokens</span><span>86.0k tokens</span>
       </div>
       <div class="foot">
-        Bandwidth ceiling at 273 GB/s: <b>~13,800 tok/s</b>. Reached: <b>15 %</b> — prefill is
-        kernel-bound (one small GEMM per expert), not bandwidth-bound.
+        Prefill is compute-bound in llama.cpp's MoE path, not bandwidth-bound.
+        A fused MoE kernel (vLLM) is the way past it.
       </div>
     </div>
 

@@ -1,0 +1,85 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; background: #0b0d10; }
+  .page { width: 1600px; height: 760px; box-sizing: border-box; padding: 54px 66px 34px;
+          font-family: -apple-system, "Helvetica Neue", sans-serif; color: #e6edf5; }
+  h1 { margin: 0; font-size: 40px; font-weight: 700; letter-spacing: -.8px; }
+  .sub { margin-top: 12px; color: #8b98a9; font-size: 16px; }
+  .legend { position: absolute; right: 66px; top: 58px; font-size: 15px; color: #b7c3d2; }
+  .dot { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin: 0 7px 0 20px; }
+  .plot { position: relative; height: 360px; margin-top: 40px; margin-bottom: 84px; }
+  .rule { position: absolute; left: 0; right: 0; border-top: 1px solid #1e2530; }
+  .rule span { position: absolute; right: 0; top: -19px; font-size: 12.5px; color: #4f5a68; }
+  .group { position: absolute; bottom: 0; width: 190px; }
+  .bar { position: absolute; bottom: 0; width: 62px; border-radius: 6px 6px 0 0;
+         background: linear-gradient(180deg, #4d9fff 0%, #2f6fd0 100%); }
+  .bar.code { background: linear-gradient(180deg, #3fb950 0%, #2b7d3a 100%); }
+  .bar.code.best { border: 2px solid #7ee787; box-sizing: border-box; }
+  .val { position: absolute; font-size: 19px; font-weight: 650; width: 62px; text-align: center; }
+  .x { position: absolute; top: 368px; width: 190px; text-align: center; font-size: 14px; color: #8b98a9; line-height: 1.45; }
+  .x b { color: #c9d4e2; font-weight: 600; }
+  .tag { position: absolute; top: 410px; width: 190px; text-align: center; font-size: 12.5px;
+         color: #7ee787; letter-spacing: .6px; }
+  .foot { display: flex; justify-content: space-between; margin-top: 6px;
+          color: #6b7787; font-size: 14px; line-height: 1.5; }
+  .foot b { color: #93a1b3; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Two drafters, one box: MTP vs DFlash2</h1>
+  <div class="sub">Qwen4-35B-A3B Q8 · same prompts · temperature=0 · max_tokens=400 · one run at a time · DFlash2 = separate 431 MB drafter</div>
+  <div class="legend"><span class="dot" style="background:#3fb950"></span>Code, 400 tok<span class="dot" style="background:#4d9fff"></span>Prose, 400 tok</div>
+
+  <div class="plot">
+    <div class="rule" style="bottom: 0"></div>
+    <div class="rule" style="bottom: 112px"><span>25</span></div>
+    <div class="rule" style="bottom: 225px"><span>50</span></div>
+    <div class="rule" style="bottom: 337px"><span>75</span></div>
+
+    <div class="group" style="left: 8px">
+      <div class="bar code" style="left: 18px; height: 244px"></div><div class="val" style="left: 18px; bottom: 252px">54.3</div>
+      <div class="bar" style="left: 98px; height: 213px"></div><div class="val" style="left: 98px; bottom: 221px">47.4</div>
+    </div>
+    <div class="group" style="left: 262px">
+      <div class="bar code" style="left: 18px; height: 332px"></div><div class="val" style="left: 18px; bottom: 340px">73.8</div>
+      <div class="bar" style="left: 98px; height: 176px"></div><div class="val" style="left: 98px; bottom: 184px">39.2</div>
+    </div>
+    <div class="group" style="left: 516px">
+      <div class="bar code" style="left: 18px; height: 325px"></div><div class="val" style="left: 18px; bottom: 333px">72.2</div>
+      <div class="bar" style="left: 98px; height: 174px"></div><div class="val" style="left: 98px; bottom: 182px">38.7</div>
+    </div>
+    <div class="group" style="left: 770px">
+      <div class="bar code" style="left: 18px; height: 338px"></div><div class="val" style="left: 18px; bottom: 346px">75.0</div>
+      <div class="bar" style="left: 98px; height: 173px"></div><div class="val" style="left: 98px; bottom: 181px">38.4</div>
+    </div>
+    <div class="group" style="left: 1024px">
+      <div class="bar code best" style="left: 18px; height: 340px"></div><div class="val" style="left: 18px; bottom: 348px">75.6</div>
+      <div class="bar" style="left: 98px; height: 180px"></div><div class="val" style="left: 98px; bottom: 188px">40.0</div>
+    </div>
+    <div class="group" style="left: 1278px">
+      <div class="bar code" style="left: 18px; height: 345px"></div><div class="val" style="left: 18px; bottom: 353px">76.6</div>
+      <div class="bar" style="left: 98px; height: 169px"></div><div class="val" style="left: 98px; bottom: 177px">37.6</div>
+    </div>
+
+    <div class="x" style="left: 8px"><b>MTP</b><br>n=1</div>
+    <div class="x" style="left: 262px">p_min 0.40<br>DFlash2 n=7</div>
+    <div class="x" style="left: 516px">p_min 0.40<br>DFlash2 n=6</div>
+    <div class="x" style="left: 770px">p_min 0.35<br>DFlash2 n=5</div>
+    <div class="x" style="left: 1024px">p_min 0.40<br>DFlash2 n=5</div>
+    <div class="x" style="left: 1278px">p_min 0.30<br>DFlash2 n=5</div>
+
+    <div class="tag" style="left: 8px">PROSE BEST</div>
+    <div class="tag" style="left: 1024px">BEST BALANCE</div>
+  </div>
+
+  <div class="foot">
+    <span><b>DFlash2 n=5, p_min 0.40 vs MTP: +39 % on code, −16 % on prose</b> — one drafter per workload.</span>
+    <span>Acceptance code / prose: MTP 97 / 69 % · DFlash2 n=5 60 / 36 % · n=5 rows: means of 3–5 runs</span>
+  </div>
+</div>
+</body>
+</html>

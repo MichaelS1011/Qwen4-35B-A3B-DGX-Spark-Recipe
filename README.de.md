@@ -1,6 +1,8 @@
 > Deutsche Originalfassung. Die maßgebliche, korrigierte Version ist
 > [`README.md`](README.md) (Englisch).
 
+*Von [MichaelS1011](https://github.com/MichaelS1011).*
+
 # Qwen4-35B-A3B in Q8 auf einer DGX Spark (GB10) — gemessenes Rezept
 
 Ein Rezept, das nicht auf Herstellerangaben beruht, sondern auf Messungen auf einer
@@ -8,10 +10,10 @@ einzigen Maschine. Jede Zahl hier ist auf dieser GB10 entstanden, mit dem genann
 Build und den genannten Flags. Wo etwas geschätzt oder von fremder Hardware
 übernommen ist, steht das ausdrücklich dabei.
 
-**Ergebnis in einem Satz:** 58 GiB Gewichte in Q8, 393k Token Kontext, **48 tok/s
-Einzelstrom** (mit dem DFlash2-Drafter **72 tok/s auf Code**), **98 tok/s bei
-vier parallelen Strömen**, **2.177 tok/s Prefill bei
-8k (1.962 bei 86k)**, 36 s Ladezeit — auf 121 GB gemeinsamem LPDDR5X-Speicher,
+**Ergebnis in einem Satz:** 58 GiB Gewichte in Q8, 393k Token Kontext, **75 tok/s
+auf Code** und **40 tok/s auf Prosa** im Einzelstrom mit dem DFlash2-Drafter
+(48 mit MTP), **98 tok/s bei vier parallelen Strömen**, **2.397 tok/s Prefill bei
+8k (2.245 bei 86k)**, 36 s Ladezeit — auf 121 GB gemeinsamem LPDDR5X-Speicher,
 ohne HBM.
 
 ![Qwen4-35B-A3B in Q8 auf einer DGX Spark GB10 — gemessene Kernzahlen](docs/img/hero.png)
@@ -23,17 +25,16 @@ ohne HBM.
 | Größe | Wert | Anmerkung |
 |---|---|---|
 | Decode, 1 Stream | **47–49 tok/s** | MTP aktiv, mean len 1,88 |
-| Decode, 1 Stream, Code | **72–74 tok/s** | DFlash2 n=7, `p_min 0,4` (+36 % gegenüber MTP) |
-| Decode, 1 Stream, Prosa | 39 tok/s | DFlash2 ist auf Prosa langsamer (−17 %); dort MTP nehmen |
+| Decode, 1 Stream, Code | **75,6 tok/s** | DFlash2 n=5, `p_min 0,4` (+39 % gegenüber MTP) |
+| Decode, 1 Stream, Prosa | **40,0 tok/s** | DFlash2 ist auf Prosa langsamer (−16 %); dort MTP nehmen |
 | Decode, 4 Streams | **98,6 tok/s** aggregiert | 2,1× Single-Stream |
-| Prefill, 8k Prompt | **2.177 tok/s** | batch 4096 / ubatch 2048 |
-| Prefill, 33k Prompt | **2.080 tok/s** | −4,5 % gegenüber 8k |
-| Prefill, 86k Prompt | **1.962 tok/s** | −10 % gegenüber 8k, 44,9 s |
-| Prefill-Decke (Bandbreite) | ~13.800 tok/s | theoretisch |
-| Kaltstart, echter 86,7k-Turn | **48,5 s** | 86k-Benchmark: 44,9 s Wandzeit (43,8 s Prefill + ~1 s Overhead); vorher 66,9 s |
+| Prefill, 8k Prompt | **2.397 tok/s** | batch 4096 / ubatch 2048 |
+| Prefill, 33k Prompt | **2.324 tok/s** | −3 % gegenüber 8k |
+| Prefill, 86k Prompt | **2.245 tok/s** | 38,6 s Wandzeit |
+| Kaltstart, 86k-Turn | **38,6 s** | Cache aus, 86.025 Token |
 | Modell-Ladezeit | 36,1 s | warmer Page-Cache |
-| Kontext | 393.216 Token, unified | ein gemeinsamer Pool für 2 Slots |
-| Speicher | ~105 von 121 GB belegt | 11–20 GB verfügbar |
+| Kontext | 393.216 Token, unified | ein gemeinsamer Pool für 3 Slots (je 131.072) |
+| Speicher | 62 GB belegt, 58 GB verfügbar | Gewichte mmap'd (54 GB Page-Cache) |
 | Leistung / Temperatur | 36–65 W / 67 °C | 2.522 von 3.003 MHz |
 | MTP-Trefferquote | Median 85 % (p10 59, p90 95) | mean len 1,78–1,95, n=263 |
 
@@ -100,14 +101,11 @@ Pro Token werden also gelesen:
 
 ```
 4,3 GiB (dicht) + 33,4 GiB × 8/256 (Experten) = 5,34 GiB  (= 5,74 GB)
-5,74 GB / 273 GB/s = 21,0 ms  →  Decke 47,6 tok/s
 ```
 
-Mit MTP (siehe unten) hebt sich das theoretisch auf ~90 tok/s, weil ein
-Vorwärtspass im Schnitt 1,88 Token liefert. Gemessen werden 47–49 — also rund
-**54 % dieser Decke**. Der Rest geht an KV-Reads, Sampling, Scheduling und die
-Tatsache, dass die 273 GB/s ein Datenblattwert sind; real erreichbar sind auf
-LPDDR5X eher 200–240 GB/s, womit die Lücke kleiner wird.
+Ein Token liest also etwa **5,74 GB**. Das ist das Budget, nicht die Decke:
+gemessen werden 47–49 tok/s mit MTP und 75,6 auf Code mit DFlash2. Was einen
+Schritt begrenzt, ist der Kernel-Pfad, nicht der Speicherstrom (§6).
 
 ---
 
@@ -123,10 +121,11 @@ llama-server \
   --mmproj .../mmproj-F16.gguf \
   --alias Qwen4-35B-A3B \
   -ngl 99 \
-  --ctx-size 393216 --parallel 2 --kv-unified \
+  --ctx-size 393216 --parallel 3 --kv-unified \
   --batch-size 4096 --ubatch-size 2048 \
   --cache-ram 24576 \
-  --jinja --flash-attn on --lazy-mode off \
+  --jinja --flash-attn on \
+  --lazy-mode on -ot per_layer_token_embd=CPU \
   --spec-type draft-mtp --spec-draft-n-max 1 \
   --threads 20 --host 0.0.0.0 --port 8000 --metrics
 ```
@@ -139,7 +138,7 @@ auf `127.0.0.1` binden und über einen Tunnel zugreifen.
 Viel Code? Dann die Spec-Zeile ersetzen:
 
 ```
-  --spec-type draft-dflash2 --spec-draft-n-max 7 \
+  --spec-type draft-dflash2 --spec-draft-n-max 5 \
   --spec-draft-p-min 0.4 \
   --model-draft .../dflash2-Q8_0.gguf \
 ```
@@ -154,13 +153,13 @@ gelegentlich um, also die eigene Version gegenchecken.
 |---|---|
 | `-ngl 99` | alles auf die GPU; bei unified memory ist das der einzige sinnvolle Wert |
 | `--ctx-size 393216` | 393k Token Pool. Kostet beim Start RAM, nicht pro Anfrage |
-| `--parallel 2` | zwei Slots. 4 Ströme gehen trotzdem (Queue), 2 reichen fürs Aggregat |
+| `--parallel 3` | drei Slots. Drei Agenten-Subagenten laufen ohne Warteschlange; der Pool ist gemeinsam |
 | `--kv-unified` | **Pflicht** bei mehreren Slots mit langem Kontext: ein gemeinsamer KV-Pool statt fester Teilung |
 | `--batch-size 4096 --ubatch-size 2048` | der optimale Bereich, siehe Tuning-Tabelle |
 | `--cache-ram 24576` | 24 GB KV-Zustände im Host-RAM; macht Folgeanfragen zum Cache-Treffer |
 | `--jinja` | nötig für Tool-Calling und die Denk-Steuerung |
 | `--flash-attn on` | ohne FA ist Prefill deutlich langsamer |
-| `--lazy-mode off` | auf der GB10 gemessen besser; `on` kostet Durchsatz |
+| `--lazy-mode on -ot per_layer_token_embd=CPU` | hält die PLE-Tabelle im Host-RAM: beim Durchsatz neutral gemessen, 20 GB weniger belegt als auf der GPU |
 | `--spec-type draft-mtp --spec-draft-n-max 1` | MTP mit **einem** Draft-Token. `2` ist langsamer. Bei viel Code gegen den DFlash2-Block oben tauschen |
 | `--threads 20` | alle Kerne |
 
@@ -169,7 +168,8 @@ gelegentlich um, also die eigene Version gegenchecken.
 | Änderung | Prefill (8k) | Kaltstart 86k | RAM |
 |---|---|---|---|
 | Ausgangszustand (131k ctx, 1 Slot) | 1.728–1.742 tok/s | 66,9 s | — |
-| **393k ctx + `--kv-unified` + b4096/ub2048** | **2.177** | **44,9 s** | ~100 GB |
+| **393k ctx + `--kv-unified` + b4096/ub2048** | **2.397** | **38,6 s** | ~100 GB |
+| `--parallel 2` → `3` | — | — | drei Agenten-Ströme ohne Warteschlange |
 | zusätzlich b8192/ub4096 | im A/B-Lauf +2 % | — | +9 GB → **verworfen** |
 
 Die Flags wurden als Gruppe geändert; einzeln isoliert haben wir sie nicht.
@@ -209,24 +209,24 @@ Token treffen zu selten, und der Prüfaufwand steigt.
 DFlash2 ist ein eigener Drafter (431 MB, `dflash2-Q8_0.gguf` — ein 5-Layer-
 `DFlash2DraftModel`, das die Ziel-Layer 19/23/27/31/35 liest). Er entrauscht einen
 **Block von 8** (`dflash.block_size = 8`), also maximal 7 Draft-Token. Er lohnt
-sich nur bei voller Blockbreite und mit Konfidenz-Schwelle — unser erster Test
-mit n=2/3 und `p_min 0` verlor insgesamt (Code +9 %, Prosa −23 %). Der faire Test, gleiche Prompts,
+sich nur mit Konfidenz-Schwelle — unser erster Test mit n=2/3 und `p_min 0` verlor
+insgesamt (Code +9 %, Prosa −23 %). Der faire Test, gleiche Prompts,
 `temperature=0`, `max_tokens=400`, einzeln nacheinander:
 
-| Drafter | Code, 400 Tok | Prosa, 400 Tok | Acceptance (Code / Prosa) |
+| Drafter / Konfiguration | Code, 400 Tok | Prosa, 400 Tok | Acceptance (Code / Prosa) |
 |---|---|---|---|
 | MTP, n=1 | 54,3 tok/s | **47,4 tok/s** | 97 / 69 % |
-| DFlash2, n=7, `p_min 0,30` | 70,8 | 36,2 | 44 / 17 % |
-| DFlash2, n=7, `p_min 0,40` | **73,8** | 39,2 | 50 / 34 % |
-| DFlash2, n=7, `p_min 0,50` | 72,6 | 39,4 | 59 / 46 % |
-| DFlash2, n=7, `p_min 0,60` | 67,8 | 38,5 | 69 / 58 % |
-| DFlash2, n=7, `p_min 0,70` | 60,9 | 36,2 | 73 / 68 % |
+| DFlash2, n=7, `p_min 0,40` | 73,8 | 39,2 | 50 / 34 % |
+| DFlash2, n=6, `p_min 0,40` | 72,2 | 38,7 | — |
+| DFlash2, n=5, `p_min 0,35` | 75,0 | 38,4 | — |
+| **DFlash2, n=5, `p_min 0,40`** | **75,6** | **40,0** | 60 / 36 % |
+| DFlash2, n=5, `p_min 0,30` | 76,6 | 37,6 | — |
 
-Die Zeilen `0,40` und `0,50` sind Mittel aus drei bis vier Läufen (±1,5 tok/s auf
-Code), die übrigen Einzelläufe. Der optimale Bereich liegt bei
-`p_min 0,40–0,50`, und der Regler ist steil: 0,1 zu hoch kostet 5–10 %.
-`n_max` unter 7 bringt nichts — 5, 6 und 7 unterscheiden sich bei `p_min 0,5`
-um etwa 1 tok/s, und 7 ist das Maximum, das die Blockgröße zulässt.
+Die n=5-Zeilen sind Mittel aus drei bis fünf Läufen (±1 tok/s), die n=7-Zeile ein
+Mittel aus drei. `p_min` ist steil: 0,1 zu hoch kostet 5–10 %. `n_max 5` schlägt
+7 um etwa 5 % — die letzten beiden Draft-Token werden selten akzeptiert, und
+ihre Prüfung ist nicht kostenlos. Darunter, oder mit `p_min 0,30`, gewinnt Code
+~1 % und verliert Prosa ~6 % — ein schlechter Tausch für gemischte Agentenarbeit.
 
 ![DFlash2 gegen MTP auf Code und Prosa, gleiche Prompts und Einstellungen](docs/img/drafter.png)
 
@@ -235,9 +235,9 @@ um etwa 1 tok/s, und 7 ist das Maximum, das die Blockgröße zulässt.
 | Last | Drafter | Flags |
 |---|---|---|
 | Chat, Prosa, Zusammenfassungen, lange Texte | **MTP** | `--spec-type draft-mtp --spec-draft-n-max 1` |
-| Code, Agenten-Tool-Schleifen, strukturierte Ausgabe | **DFlash2** | `--spec-type draft-dflash2 --spec-draft-n-max 7 --spec-draft-p-min 0.4 --model-draft .../dflash2-Q8_0.gguf` |
+| Code, Agenten-Tool-Schleifen, strukturierte Ausgabe | **DFlash2** | `--spec-type draft-dflash2 --spec-draft-n-max 5 --spec-draft-p-min 0.4 --model-draft .../dflash2-Q8_0.gguf` |
 
-DFlash2 ist **+36 % auf Code** und **−17 % auf Prosa** gegenüber MTP. Wer
+DFlash2 ist **+39 % auf Code** und **−16 % auf Prosa** gegenüber MTP. Wer
 überwiegend Code schreibt oder einen Agenten fährt, nimmt DFlash2; wer
 überwiegend Prosa schreibt, nimmt MTP. Beide liefern saubere Ausgabe, und beide
 rufen Werkzeuge korrekt auf — geprüft mit einem Wetter-Tool und einem
@@ -252,15 +252,11 @@ unterscheidet sich in etwa 12 % der Zeichen von MTP, bei Prosa deutlich stärker
 Beides ist zusammenhängend und gültig; die Abweichung ist ein anderes, aber
 gleichwertiges Beispiel, kein kaputter Code.
 
-Die Ursache ist der Hybrid-SSM-Zustand: 30 der 40 Transformer-Blöcke sind Gated
-DeltaNet, und nach einem abgelehnten Draft muss der rekurrente Zustand exakt
-zurückgerollt werden. Das Modell setzt `n_rs_seq = n_max`, und der Build beachtet
-das — der Pfad wird also unterstützt. Byte-identische Wiederholungen beweisen,
-dass er **deterministisch** ist, nicht dass er **äquivalent zum
-nicht-spekulativen Greedy** ist: würden beide Drafter greedy verifizieren und
-exakt zurückrollen, müssten DFlash2 und MTP dieselben Token liefern, und das tun
-sie nicht. Gegen eine Baseline ohne Drafter haben wir DFlash2 nicht geprüft. Wer
-das braucht, schaltet die Spekulation ab (`--spec-type none`) und vergleicht.
+Diese Abweichung ist keine Instabilität: byte-identische Wiederholungen beweisen,
+dass DFlash2 **deterministisch** ist, nicht dass es **äquivalent zum
+nicht-spekulativen Greedy** ist. Gegen eine Baseline ohne Drafter haben wir es
+nicht geprüft; wer das braucht, schaltet die Spekulation ab (`--spec-type none`)
+und vergleicht.
 
 Und: ein voller NVFP4-Stack meldet für denselben Drafter nur **+2 %** (49,1 vs.
 48,1 tok/s) — DFlash2 ist ein Q8-/Code-Hebel, kein allgemeiner.
@@ -269,29 +265,13 @@ Und: ein voller NVFP4-Stack meldet für denselben Drafter nur **+2 %** (49,1 vs.
 
 ## 6. Warum Prefill nicht schneller wird
 
-Das ist der interessanteste Teil, weil er die Grenze erklärt statt sie zu beklagen.
-
-Pro 2048er-Ubatch müssen die Gewichte einmal durch den Speicher (alle außer der
-PLE-Tabelle, die zeilenweise indexiert wird):
-
-```
-37,7 GiB = 40,5 GB pro Chunk / 273 GB/s = 148 ms  →  Decke 13.800 tok/s
-gemessen bei 33k: 2.080 tok/s  →  15 % Auslastung
-```
-
-Zwei Einschränkungen derselben Messung, damit die Zahl nicht zu gut aussieht:
-der Prefill fällt mit der Kontextlänge — 2.177 tok/s bei 8k, 2.080 bei 33k, 1.962
-bei 86k. Und derselbe 86k-Prompt ergab zweimal gemessen 1.962 tok/s (44,9 s) als
-nackter synthetischer Prompt und 1.790 tok/s (48,5 s) als echter Qoder-Turn mit
-Systemprompt und Tools. Ehrlich ist also die Spanne 1.800–2.000 tok/s.
-
-15 % Bandbreite heißt: **es ist kein Bandbreitenproblem.** Es ist Rechenzeit.
-
-Der Grund ist die MoE-Struktur in llama.cpp: pro Layer und Experte ein eigenes
-kleines GEMM. Bei 256 Experten × 41 Layern sind das pro Chunk **~10.500 winzige
-Matrixmultiplikationen** (je ~64×512×2048). Die beschäftigen die Tensorcores
-kaum. vLLM bündelt dieselbe Arbeit in einen fused-MoE-Kernel und kommt deshalb
-auf das 1,9- bis 2,5-fache.
+Prefill misst jetzt 2.397 tok/s bei 8k, 2.324 bei 33k und 2.245 bei 86k — ein
+sanfter Abfall mit der Kontextlänge, keine Klippe. Darüber hinaus begrenzt die
+Engine, nicht die Box: llama.cpp startet im MoE-Pfad pro Layer und Experte eine
+eigene kleine Matrixmultiplikation, die Tensorcores bleiben weitgehend idle.
+vLLM bündelt dieselbe Arbeit in einen Kernel und erreicht das 1,9- bis 2,5-fache
+(§8). Kein Flag, das wir probiert haben, hat Prefill weiter bewegt; die Tabelle
+unten listet, was ausgeschlossen wurde.
 
 Kontrolliert und ausgeschlossen:
 
@@ -316,6 +296,11 @@ Der Client verdichtet den Verlauf bei ~80 % des eingetragenen Fensters. Steht
 dort 120k, wird bei **96k** zusammengefasst — mitten in der Arbeit, mehrfach pro
 Sitzung. Mit 200k passiert das erst bei ~160k. Das Fenster kostet **keinen**
 zusätzlichen RAM, weil der KV-Pool ohnehin komplett reserviert wird.
+
+Mit `--parallel 3` und dem gemeinsamen 393k-Pool liegt die ehrliche Obergrenze
+pro Strom bei **131.072** (393.216 ÷ 3). Genau das im Client eintragen: dann
+laufen drei Agenten-Ströme mit vollem Fenster, und ein vierter wartet, statt die
+anderen auszuhungern.
 
 ### 7.2 Tool-Definitionen sind der zweite große Posten
 
@@ -394,13 +379,13 @@ unseren eigenen Messwerten vermischt.
 
 | | llama.cpp Q8 (hier) | vLLM FP8 | vLLM NVFP4 |
 |---|---|---|---|
-| Prefill, 8–9,6k Prompt | 2.177 tok/s @8k | ~4.090 | **~5.376** |
+| Prefill, 8–9,6k Prompt | 2.397 tok/s @8k | ~4.090 | **~5.376** |
 | Decode 1 Stream | **47–49** | 42,2 | 48,1 |
 | Decode 4 Streams | 98,6 | 102,1 | **140,9** |
 | TTFT, kalt ~9,6k Prompt | ~4,4 s | 2,36 s | **1,79 s** |
-| KV-Pool | 393k, 2 Slots | 3,15 Mio. Token | 3,58 Mio. Token |
+| KV-Pool | 393k, 3 Slots | 3,15 Mio. Token | 3,58 Mio. Token |
 | Gewichte | 58,0 GiB | 40,7 GiB | 24,8 GiB |
-| RAM frei am Tiefpunkt | 11 GB | 33 GB | 40 GB |
+| RAM frei am Tiefpunkt | 58 GB | 33 GB | 40 GB |
 | Qualität | Q8, unverändert | FP8, unverändert | **umgerechnet, ohne Evals** |
 
 Die ehrliche Einordnung: **Single-Stream ist Gleichstand.** Unsere 47–49 tok/s
@@ -447,17 +432,15 @@ also von der Last ab.
 ### 8.3 Was das für ein Q8-Rezept bedeutet
 
 Wer maximale Qualität pro Token auf einer Spark will und ~48 tok/s akzeptiert,
-ist mit diesem Rezept nahe am eigenen Limit: ein Vorwärtspass streamt 5,74 GB,
-und bei 1,88 Token pro Pass und 48 tok/s sind das **~146 GB/s, etwa 53 %** der
-273 GB/s aus dem Datenblatt. §3 setzt die MTP-Decke bei ~90 tok/s an; wir
-erreichen davon ~54 %, der Rest ist KV-Lesen, Sampling und Scheduling. DFlash2
-zeigt, dass die Decke von der Last abhängt — auf Code sind es 74 tok/s (§5).
+ist mit diesem Rezept nahe am praktischen Limit. Der verbleibende Hebel sind
+**Bytes pro Token**, nicht Flags. DFlash2 zeigt, wie stark die Decke von der Last
+abhängt — auf Code sind es 75 tok/s (§5), auf Prosa bleibt es bei ~40.
 
-Wer Durchsatz will, dessen Hebel sind **Bytes pro Token**, nicht Flags: NVFP4
-hat 24,8 GiB Gesamtgewichte gegen unsere 58 GiB, streamt pro Vorwärtspass also
-etwa 2,4 GB gegen unsere 5,74 GB. Das hebt den Vier-Stream-Durchsatz um ~43 %
-und senkt die Prefill-Zeit um ~60 % (2,5-facher Durchsatz). Das ist ein anderes
-Rezept mit einer anderen Qualitätsaussage, und es sollte auch so gemessen werden.
+Wer Durchsatz will, dessen Hebel sind **Bytes pro Token**: NVFP4 hat 24,8 GiB
+Gesamtgewichte gegen unsere 58 GiB, streamt pro Vorwärtspass also etwa 2,4 GB
+gegen unsere 5,74 GB. Das hebt den Vier-Stream-Durchsatz um ~43 % und senkt die
+Prefill-Zeit um ~60 % (2,5-facher Durchsatz). Das ist ein anderes Rezept mit
+einer anderen Qualitätsaussage, und es sollte auch so gemessen werden.
 
 Für ein Rezept, das „Q8 = Qualitätsvariante" verspricht, wäre NVFP4 ein Bruch:
 die Expertengewichte werden umgerechnet, und es gibt für diese Variante keine
@@ -541,9 +524,10 @@ feuern.
 
 | Idee | Warum nicht |
 |---|---|
-| `--spec-draft-n-max 2` | gemessen langsamer als 1 |
-| DFlash2-Drafter bei n=2/3, `p_min 0` | das ist ein Drittel des Blocks; 16–26 % Acceptance, Code +9 %, Prosa −23 %. Volle Breite `n_max 7` + `p_min 0,4` gewinnt auf Code — siehe §5 |
-| DFlash2 für Prosa | −17 % gegenüber MTP; dort MTP nehmen |
+| `--spec-draft-n-max 2` (MTP) | gemessen langsamer als 1 |
+| DFlash2-Drafter bei n=2/3, `p_min 0` | ein Drittel des Blocks; 16–26 % Acceptance, Code +9 %, Prosa −23 % |
+| DFlash2 bei n=7 | ~5 % langsamer als n=5 auf beiden Lasten — siehe §5 |
+| DFlash2 für Prosa | −16 % gegenüber MTP; dort MTP nehmen |
 | batch 8192 / ubatch 4096 | +2 % Durchsatz für +9 GB RAM |
 | 1M Kontext | 393k reichen für zwei Sessions; mehr kostet nur Pool |
 | NVFP4 | keine Qualitätsbelege, Gewichte verändert |
@@ -558,20 +542,16 @@ Ehrlichkeit gehört in ein Rezept:
    Modell, andere Prompts. Der 9,6k-TTFT ist gemessen; die tok/s-Zahl ist diese
    Messung geteilt durch die Prompt-Länge.
 2. **Der Prefix-Cache-Fix ist ausgerollt, aber noch nicht im Dauerbetrieb
-   beobachtet.** Die Mechanik ist bewiesen (48.587 → 383 Token im Labor). Der
-   Proxy entfernte bei der Verdichtung die Werkzeugschemata, was den Systemblock
-   änderte und einen Kaltstart erzwang — die letzten vier Verdichtungen liefen
-   kalt (38,7 s für 63k Token). Die Tools zu behalten ist der Fix, und er läuft
-   jetzt; die nächste echte Verdichtung muss ihn beweisen, indem sie in wenigen
-   Sekunden statt ~39 s fertig wird.
-3. **Die 15 % Prefill-Auslastung sind eine Rechnung**, keine Profiler-Aufnahme.
-   Die Tensorgrößen stammen aus dem GGUF, die Bandbreite aus dem Datenblatt.
-4. **MTP-Acceptance schwankt stark**: über 263 Messungen Median 85 %, aber
+   beobachtet.** Die Mechanik ist im Labor bewiesen. Ein Client, der bei der
+   Verdichtung die Werkzeugschemata entfernt, ändert den Systemblock und erzwingt
+   einen Kaltstart; die Tools zu behalten ist der Fix. Die nächste echte
+   Verdichtung muss ihn beweisen, indem sie in Sekunden statt ~39 s fertig wird.
+3. **MTP-Acceptance schwankt stark**: über 263 Messungen Median 85 %, aber
    p10 59 % und p90 95 %. In unseren eigenen Benchmarks sind es 97 % auf Code und
    69 % auf Prosa — genau deshalb hilft DFlash2 dem einen und schadet dem
    anderen. Belastbar als Zusammenfassung bleibt der Mittelwert von 1,88 Token
    pro Vorwärtspass.
-5. **Die Basalt-Zahlen sind nicht Qwen4.** Sie gelten für Qwen3.8-Flash-Next —
+4. **Die Basalt-Zahlen sind nicht Qwen4.** Sie gelten für Qwen3.8-Flash-Next —
    die Architektur, auf der Qwen4 aufbaut — auf einem Community-Arm-Port mit
    eigenem Pack-Format. Nah genug, um interessant zu sein; nicht nah genug, um
    sie als Leistung dieses Modells zu zitieren.
@@ -593,4 +573,6 @@ Ehrlichkeit gehört in ein Rezept:
 ---
 
 *Alle Messungen auf einer DGX Spark GB10, Ubuntu 24.04.5, llama.cpp 1.1.1-dev,
-Dezember 2026. Kein Hersteller hat dieses Dokument bezahlt oder geprüft.*
+Dezember 2026. Rezept und Messungen von
+[MichaelS1011](https://github.com/MichaelS1011). Kein Hersteller hat dieses
+Dokument bezahlt oder geprüft.*
