@@ -14,6 +14,8 @@ vier parallelen Strömen**, **2.177 tok/s Prefill bei
 8k (1.962 bei 86k)**, 36 s Ladezeit — auf 121 GB gemeinsamem LPDDR5X-Speicher,
 ohne HBM.
 
+![Qwen4-35B-A3B in Q8 auf einer DGX Spark GB10 — gemessene Kernzahlen](docs/img/hero.png)
+
 ---
 
 ## 1. Kurzfassung
@@ -217,6 +219,8 @@ Code), die übrigen Einzelläufe. Der Sweetspot liegt bei `p_min 0,40–0,50`, u
 der Regler ist steil: 0,1 zu hoch kostet 5–10 %. `n_max` unter 7 bringt nichts —
 5, 6 und 7 unterscheiden sich bei `p_min 0,5` um etwa 1 tok/s, und 7 ist das
 Maximum, das die Blockgröße zulässt.
+
+![DFlash2 gegen MTP auf Code und Prosa, gleiche Prompts und Einstellungen](docs/img/drafter.png)
 
 ### Welchen nehmen
 

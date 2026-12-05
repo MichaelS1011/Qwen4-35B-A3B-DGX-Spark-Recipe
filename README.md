@@ -11,6 +11,8 @@ single-stream** (or **72 tok/s on code** with the DFlash2 drafter), **98 tok/s
 across four parallel streams**, **2,177 tok/s prefill at 8k context (1,962 at
 86k)**, 36 s load time — on 121 GiB of shared LPDDR5X, with no HBM anywhere.
 
+![Qwen4-35B-A3B in Q8 on one DGX Spark GB10 — measured headline numbers](docs/img/hero.png)
+
 ## Three things worth your time
 
 1. **MTP is not a toy here.** On a memory-starved box, speculative decoding
@@ -229,6 +231,8 @@ the other rows are single runs. The sweet spot is `p_min 0.40–0.50`, and the k
 is steep: 0.1 too high costs 5–10 %. `n_max` below 7 buys nothing — 5, 6 and 7
 differ by about 1 tok/s at `p_min 0.5`, and 7 is the maximum the block size
 allows.
+
+![DFlash2 versus MTP on code and prose, same prompts and settings](docs/img/drafter.png)
 
 ### Which one to run
 
