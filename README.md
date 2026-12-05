@@ -35,10 +35,10 @@ across four parallel streams**, **2,177 tok/s prefill at 8k context (1,962 at
 | Decode, 1 stream, prose | 39 tok/s | DFlash2 is slower on prose (−17 %); use MTP there |
 | Decode, 4 streams | **98.6 tok/s** aggregate | 2.1× single stream |
 | Prefill, 8k prompt | **2,177 tok/s** | batch 4096 / ubatch 2048 |
-| Prefill, 33k prompt | **2,080 tok/s** | -5 % from 8k |
+| Prefill, 33k prompt | **2,080 tok/s** | −4.5 % from 8k |
 | Prefill, 86k prompt | **1,962 tok/s** | -10 % from 8k, 44.9 s |
 | Prefill ceiling (bandwidth) | ~13,800 tok/s | theoretical |
-| Cold start, real 86.7k turn | **48.5 s** | benchmark at 86k: 44.9 s; was 66.9 s before tuning |
+| Cold start, real 86.7k turn | **48.5 s** | 86k benchmark: 44.9 s wall (43.8 s prefill + ~1 s overhead); was 66.9 s before tuning |
 | Model load time | 36.1 s | warm page cache |
 | Context | 393,216 tokens, unified | one shared pool across 2 slots |
 | Memory | ~105 of 121 GiB in use | 11–20 GiB available |
@@ -89,6 +89,9 @@ Metadata read from the GGUF:
 | Key/value length | 256 |
 | Training context | 1,048,576 |
 | `qwen4exp.attention.indexer.top_k` | **2048** |
+
+41 = 40 transformer blocks (10 × [3 Gated DeltaNet + 1 sparse attention]) plus
+the 1-layer MTP head. §5 and §8.2 count the 40 blocks.
 
 ### Why Q8
 
@@ -144,7 +147,9 @@ Code-heavy? Replace the speculative line with:
   --model-draft .../dflash2-Q8_0.gguf \
 ```
 
-Section 5 has the measurements and the trade-off behind that choice.
+Section 5 has the measurements and the trade-off behind that choice. Flag names
+were verified with `llama-server --help` at commit `1579b02`; upstream renames
+them occasionally, so check yours.
 
 ### Flag by flag
 
@@ -196,7 +201,7 @@ mean len:         1.78–1.95
 ```
 
 In practice: **every forward pass yields ~1.9 tokens.** Without MTP, decode
-would sit at ~25 tok/s. With MTP: 47–49 tok/s on prose, 54 tok/s on code.
+would sit at ~25 tok/s. With MTP: 47 tok/s on the prose prompt, 54 on code.
 
 **But:** `--spec-draft-n-max 2` is measurably worse than `1`. Two guessed tokens
 hit too rarely, and verification overhead grows.
@@ -207,7 +212,7 @@ DFlash2 is a separate drafter (431 MB, `dflash2-Q8_0.gguf` — a 5-layer
 `DFlash2DraftModel` that reads target layers 19/23/27/31/35). It denoises a
 **block of 8** (`dflash.block_size = 8`), so at most 7 draft tokens. It only pays
 off at full block width and with a confidence cutoff — our first test used n=2/3
-with `p_min 0` and lost. The fair test, same prompts, `temperature=0`,
+with `p_min 0` and lost overall (code +9 %, prose −23 %). The fair test, same prompts, `temperature=0`,
 `max_tokens=400`, one run at a time:
 
 | Drafter | Code, 400 tok | Prose, 400 tok | Acceptance (code / prose) |
@@ -243,14 +248,16 @@ At `temperature=0` the two drafters do **not** produce the same text. MTP is
 bit-identical across restarts. DFlash2 is also deterministic per configuration —
 the same `p_min` gives the same bytes — but its code output differs from MTP's in
 about 12 % of characters, and prose differs much more. Both are coherent and
-valid; the diff is a different third test case, not broken code.
+valid; the divergence is a different but equally sound sample, not broken code.
 
-The cause is the hybrid SSM state: 30 of 40 layers are Gated DeltaNet, and after
-a rejected draft the recurrent state has to be rolled back exactly. Our build
-supports that (`n_rs_seq = n_max`), and the byte-identical repeats suggest it is
-consistent. But "consistent" is not "identical to non-speculative greedy". If you
-need exact reproducibility against a non-speculative baseline, use MTP or no
-drafter.
+The cause is the hybrid SSM state: 30 of the 40 transformer blocks are Gated
+DeltaNet, and after a rejected draft the recurrent state has to be rolled back
+exactly. The model sets `n_rs_seq = n_max` and the build honours it, so the path
+is supported. Byte-identical repeats prove it is **deterministic**, not that it
+is **equivalent to non-speculative greedy**: if both drafters verified greedily
+and rolled back exactly, DFlash2 and MTP would emit the same tokens, and they do
+not. We have not verified DFlash2 against a no-drafter baseline. If you need
+that, run with speculative decoding off (`--spec-type none`) and compare.
 
 Finally, a full NVFP4 stack reports only **+2 %** for the same drafter (49.1 vs
 48.1 tok/s), so treat DFlash2 as a Q8/code lever, not a universal one.
@@ -395,9 +402,9 @@ into our own numbers.
 
 The honest read: **single-stream decode is a tie.** Our 47–49 tok/s against
 their 48.1 is within run-to-run noise. The gaps are prefill (2–2.5×) and
-four-stream throughput (+43 %), and both come from the same place: NVFP4 reads
-24.8 GiB per token where we read 58. That is the physics of §3, not a tuning
-failure.
+four-stream throughput (+43 %), and both come from the same place: NVFP4's total
+weights are 24.8 GiB against our 58 GiB, so it streams roughly 2.4 GB per forward
+pass where we stream 5.74 GB. That is the physics of §3, not a tuning failure.
 
 Two useful confirmations from their measurements:
 
@@ -435,13 +442,17 @@ vLLM winning four concurrent short outputs, so "faster" depends on the workload.
 ### 8.3 What this means for a Q8 recipe
 
 If you want maximum quality per token on one Spark and you accept ~48 tok/s,
-this recipe is at the physical ceiling: 5.74 GB per token against 273 GB/s is
-98 % of the datasheet bandwidth. There is nothing left to tune.
+this recipe is close to its own ceiling: one forward pass streams 5.74 GB, and at
+1.88 tokens per pass and 48 tok/s that is **~146 GB/s, about 53 %** of the
+273 GB/s datasheet. Section 3 puts the MTP ceiling at ~90 tok/s; we reach ~54 %
+of it, and the rest is KV reads, sampling and scheduling. DFlash2 shows the
+ceiling is content-dependent — code reaches 74 tok/s (§5).
 
-If you want throughput, the lever is **bytes per token**, not flags: NVFP4
-(24.8 GiB) roughly doubles four-stream throughput and halves prefill time. That
-is a different recipe with a different quality claim, and it should be measured
-as such.
+If you want throughput, the lever is **bytes per token**, not flags: NVFP4's
+total weights are 24.8 GiB against our 58 GiB, which is roughly 2.4 GB streamed
+per forward pass against our 5.74 GB. That raises four-stream throughput by
+~43 % and cuts prefill time by ~60 % (2.5× the tok/s). That is a different
+recipe with a different quality claim, and it should be measured as such.
 
 For a recipe that promises "Q8 = the quality variant", NVFP4 would be a break:
 the expert weights are requantized, and there are no published quality
@@ -459,20 +470,26 @@ that drops caches below 6 GB free and kills the server below 10 GB.
 ## 9. Reproducing it
 
 ```bash
-# 1. Build llama.cpp
-git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
+# 1. Build llama.cpp (the units below expect ~/llama-qwen4)
+git clone https://github.com/ggml-org/llama.cpp llama-qwen4 && cd llama-qwen4
 cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=121 -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j20
 
 # 2. Fetch the model (2 shards + vision projector)
 #    from the Qwen4-35B-A3B repo, folder UD-Q8_K_XL, plus mmproj-F16.gguf
+#    For DFlash2, fetch RadixArk/Qwen4-35B-A3B-Dflash2 (Apache-2.0, 0.8 GB BF16),
+#    convert it with llama.cpp's convert_hf_to_gguf.py (arch `dflash`), then
+#    quantize to Q8_0 with llama-quantize.
+#    Expected path: ~/models/qwen4-dflash2/dflash2-Q8_0.gguf
 
-# 3. Install the unit (MTP; for code use qwen4-llama-dflash2.service instead)
+# 3. Install one unit: MTP for prose, DFlash2 for code
 mkdir -p ~/.config/systemd/user
-cp qwen4-llama.service ~/.config/systemd/user/
-# adjust the paths inside, then:
+cp qwen4-llama.service ~/.config/systemd/user/            # or:
+cp qwen4-llama-dflash2.service ~/.config/systemd/user/
+# adjust the paths inside, then (pick one):
 systemctl --user daemon-reload
 systemctl --user enable --now qwen4-llama
+# systemctl --user enable --now qwen4-llama-dflash2
 
 # 4. Verify
 curl -s localhost:8000/v1/models
@@ -482,7 +499,8 @@ curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
 
 ### Measure, don't trust
 
-`bench_step.py` reproduces every number above, one step per invocation:
+`bench_step.py` reproduces the throughput and prefill numbers above, one step per
+invocation. The drafter table in §5 comes from `bench_drafter.py`.
 
 ```bash
 python3 bench_step.py decode      # single stream, 300 tokens
@@ -502,9 +520,11 @@ python3 bench_drafter.py prose
 
 Each step first waits until the server reports `requests_processing 0`, so a
 measurement never collides with real work. Prefill prompts carry a random nonce,
-which guarantees they are cold. All runs use `temperature=0` and leave the server
-running — a restart empties the cache. Pause between steps; do not fire them in
-parallel — that is what made the client crash.
+which guarantees they are cold. All runs use `temperature=0`. For `bench_step.py`, leave the server running
+between steps — a restart empties the prefix cache. For `bench_drafter.py`,
+restart once per configuration: that comparison is between configurations, not
+between calls. Pause between steps; do not fire them in parallel — that is what
+made the client crash.
 
 ![The measured runs, one after another](docs/img/terminal.png)
 
@@ -515,7 +535,7 @@ parallel — that is what made the client crash.
 | Idea | Why not |
 |---|---|
 | `--spec-draft-n-max 2` | measured slower than 1 |
-| DFlash2 drafter at n=2/3, `p_min 0` | that is a third of the block; 16–26 % acceptance, prose −23 %. Full width `n_max 7` + `p_min 0.4` wins on code — see §5 |
+| DFlash2 drafter at n=2/3, `p_min 0` | that is a third of the block; 16–26 % acceptance, code +9 %, prose −23 %. Full width `n_max 7` + `p_min 0.4` wins on code — see §5 |
 | DFlash2 for prose | −17 % against MTP; use MTP there |
 | batch 8192 / ubatch 4096 | +2 % throughput for +9 GB RAM |
 | 1M context | 393k covers two sessions; more only costs pool |
@@ -558,6 +578,7 @@ Honesty belongs in a recipe:
 - N-gram table, page cache and row-lookup analysis: https://importstatic.com/ai/qwen4-35b-a3b-engram-ssd-memory
 - Basalt engine: https://github.com/jesdga95/basalt — GB10 port and measurements: https://github.com/dingzhao100/basalt-arm-sm121-dgxspark
 - DFlash with `p_min` on GB10 (llama.cpp): https://github.com/phuongncn/qwen3.6-27b-speedhack-gx10-dgx-spark
+- DFlash2 drafter (Apache-2.0): https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2
 - NVIDIA DGX Spark / GB10 datasheet (273 GB/s, 128 GB unified)
 
 ---
