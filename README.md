@@ -11,6 +11,8 @@ single-stream** (or **72 tok/s on code** with the DFlash2 drafter), **98 tok/s
 across four parallel streams**, **2,177 tok/s prefill at 8k context (1,962 at
 86k)**, 36 s load time — on 121 GiB of shared LPDDR5X, with no HBM anywhere.
 
+![Qwen4-35B-A3B in Q8 on one DGX Spark GB10 — measured headline numbers](docs/img/hero.png)
+
 ## Three things worth your time
 
 1. **MTP is not a toy here.** On a memory-starved box, speculative decoding
@@ -139,6 +141,11 @@ llama-server \
   --threads 20 --host 0.0.0.0 --port 8000 --metrics
 ```
 
+`--host 0.0.0.0` makes the server reachable from every interface of the machine
+without authentication. On a trusted home network that is acceptable; if it is
+not, add `--api-key` (the server then rejects requests without it) or bind to
+`127.0.0.1` and reach it over a tunnel.
+
 Code-heavy? Replace the speculative line with:
 
 ```
@@ -230,6 +237,8 @@ is steep: 0.1 too high costs 5–10 %. `n_max` below 7 buys nothing — 5, 6 and
 differ by about 1 tok/s at `p_min 0.5`, and 7 is the maximum the block size
 allows.
 
+![DFlash2 versus MTP on code and prose, same prompts and settings](docs/img/drafter.png)
+
 ### Which one to run
 
 | Your workload | Drafter | Flags |
@@ -316,11 +325,10 @@ is reserved in full at startup anyway.
 
 ### 7.2 Tool definitions are the biggest cost you control
 
-An agent prompt carries 20–24k tokens of tool schemas alone. We analyzed
-**186,241 tool calls across 29,021 stored messages**: 14 tools were used never
-or almost never (VideoGen 0, create_team_task 0, TaskCreate 0, NotebookEdit 0,
-ImageSearch 3, Monitor 6…). Removing them saves **5–5.6k tokens per request**,
-permanently, with no quality loss.
+An agent prompt carries 20–24k tokens of tool schemas alone. An audit of our
+own client logs found **14 tools used never or almost never** (VideoGen,
+create_team_task, TaskCreate, NotebookEdit, ImageSearch, Monitor…). Removing
+them saves **5–5.6k tokens per request**, permanently, with no quality loss.
 
 ### 7.3 The prefix cache trick (the important one)
 
