@@ -1,14 +1,11 @@
 [Unit]
-Description=Qwen4-35B-A3B (llama.cpp Q8, GB10) :8000
+Description=Qwen4-35B-A3B UD-Q8_K_XL on the GB10 lane (MTP, Q2_K output head)
 After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=%h/models/Qwen4-35B-A3B
-# Security: --host 0.0.0.0 exposes :8000 to the LAN without auth.
-# On an untrusted network add: --api-key <secret>
-ExecStart=%h/llama-qwen4/build/bin/llama-server -m %h/models/Qwen4-35B-A3B/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf --mmproj %h/models/Qwen4-35B-A3B/mmproj-F16.gguf --alias Qwen4-35B-A3B -ngl 99 --ctx-size 393216 --parallel 3 --kv-unified --batch-size 4096 --ubatch-size 2048 --cache-ram 24576 --jinja --flash-attn on --lazy-mode on -ot per_layer_token_embd=CPU --spec-type draft-mtp --spec-draft-n-max 1 --threads 20 --host 0.0.0.0 --port 8000 --metrics
+ExecStart=%h/llama-qwen4/build/bin/llama-server -m %h/models/Qwen4-35B-A3B/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf --mmproj %h/models/Qwen4-35B-A3B/mmproj-F16.gguf --alias Qwen4-35B-A3B -ngl 99 --ctx-size 393216 --parallel 3 --kv-unified --batch-size 4096 --ubatch-size 2048 --cache-ram 24576 --jinja --flash-attn on --lazy-mode on -ot per_layer_token_embd=CPU --spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-p-min 0.3 --model-draft %h/models/qwen4-mtp/mtp-Q8-headQ2_K.gguf --threads 20 --host 0.0.0.0 --port 8000 --metrics
 Restart=always
 RestartSec=10
 TimeoutStopSec=30

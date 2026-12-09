@@ -1,42 +1,72 @@
-> Deutsche Originalfassung. Die maßgebliche, korrigierte Version ist
-> [`README.md`](README.md) (Englisch).
+# Qwen4-35B-A3B in Q8 auf einer DGX Spark (GB10) — ein gemessenes Rezept
+
+Alles hier wurde auf einer Maschine, mit einem Build und den hier genannten Flags
+gemessen. Wo eine Zahl geschätzt, gerechnet oder von fremder Hardware übernommen
+ist, steht das dabei. Wo eine Messung fehlt, steht auch das dabei.
+
+*English version: [README.md](README.md)*
 
 *Von [MichaelS1011](https://github.com/MichaelS1011).*
 
-# Qwen4-35B-A3B in Q8 auf einer DGX Spark (GB10) — gemessenes Rezept
-
-Ein Rezept, das nicht auf Herstellerangaben beruht, sondern auf Messungen auf einer
-einzigen Maschine. Jede Zahl hier ist auf dieser GB10 entstanden, mit dem genannten
-Build und den genannten Flags. Wo etwas geschätzt oder von fremder Hardware
-übernommen ist, steht das ausdrücklich dabei.
-
-**Ergebnis in einem Satz:** 58 GiB Gewichte in Q8, 393k Token Kontext, **75 tok/s
-auf Code** und **40 tok/s auf Prosa** im Einzelstrom mit dem DFlash2-Drafter
-(48 mit MTP), **98 tok/s bei vier parallelen Strömen**, **2.397 tok/s Prefill bei
-8k (2.245 bei 86k)**, 36 s Ladezeit — auf 121 GB gemeinsamem LPDDR5X-Speicher,
-ohne HBM.
+**Kurzfassung:** 58 GiB Q8-Gewichte, 393k Kontext, **97 tok/s auf Code** und
+**42 tok/s auf Prosa** im Einzelstream, **150 tok/s über drei parallele Streams**,
+36 s Ladezeit — auf 121 GiB gemeinsamem LPDDR5X, ohne HBM. Der größte Hebel war
+kein Flag, sondern **ein einzelner Tensor des Draft-Kopfes in 2 Bit**: Code-Decode
+von 85 auf 97 tok/s, bei unveränderter Draft-Akzeptanz und byte-identischer
+Ausgabe bei `temperature=0`.
 
 ![Qwen4-35B-A3B in Q8 auf einer DGX Spark GB10 — gemessene Kernzahlen](docs/img/hero.png)
 
+## Drei Dinge, die sich lohnen
+
+1. **Ein 2-Bit-Output-Kopf ist kostenlose Geschwindigkeit.** Der MTP-Draft-Kopf
+   kommt als Q8_0 (2,0 GB). Den ganzen Kopf zu quantisieren kostet Akzeptanz und
+   wird *langsamer*. Nur **`output.weight`** auf Q2_K zu senken (515 MB → 159 MB)
+   hebt Code-Decode von 85,0 auf 97–107 tok/s, hält die Akzeptanz bei 81 % und
+   liefert bei `temperature=0` byte-identische Ausgabe. Ein Tensor, kein
+   Qualitätsverlust (§5).
+2. **Decode ist latenzgebunden, nicht rein bandbreitengebunden.** 34 ms pro
+   Schritt sind fix (Draft-Kopf, Sampling, Launch-Overhead); nur der Rest skaliert
+   mit den Bytes. Deshalb bringt der kleinere Draft (2,0 → 1,6 GB) rund 14 %,
+   während die doppelte Batch nur 2 % bringt (§5.4, §6).
+3. **Ein angehängter Satz im System-Prompt kann 48 Sekunden kosten.** Er
+   invalidiert llama.cpps KV-Cache ab Byte 0. Derselbe Text am Ende der letzten
+   User-Nachricht hält den Cache warm und ist in 0,6 s fertig (§7.3).
+
 ---
 
-## 1. Kurzfassung
+## 1. Übersicht
 
-| Größe | Wert | Anmerkung |
+Alle Decode-Zahlen: 400 generierte Token, `temperature=0`, Server-Timings, Median
+aus n Läufen, eine Anfrage zugleich. „Bench" = eigene Instanz auf Port 8021,
+„live" = die Produktions-Unit auf Port 8000 hinter dem OpenAI-kompatiblen
+Endpunkt. Beide mit demselben Binary und denselben Flags, außer wo vermerkt.
+
+| Metrik | Wert | Anmerkung |
 |---|---|---|
-| Decode, 1 Stream | **47–49 tok/s** | MTP aktiv, mean len 1,88 |
-| Decode, 1 Stream, Code | **75,6 tok/s** | DFlash2 n=5, `p_min 0,4` (+39 % gegenüber MTP) |
-| Decode, 1 Stream, Prosa | **40,0 tok/s** | DFlash2 ist auf Prosa langsamer (−16 %); dort MTP nehmen |
-| Decode, 4 Streams | **98,6 tok/s** aggregiert | 2,1× Single-Stream |
-| Prefill, 8k Prompt | **2.397 tok/s** | batch 4096 / ubatch 2048 |
-| Prefill, 33k Prompt | **2.324 tok/s** | −3 % gegenüber 8k |
-| Prefill, 86k Prompt | **2.245 tok/s** | 38,6 s Wandzeit |
-| Kaltstart, 86k-Turn | **38,6 s** | Cache aus, 86.025 Token |
-| Modell-Ladezeit | 36,1 s | warmer Page-Cache |
-| Kontext | 393.216 Token, unified | ein gemeinsamer Pool für 3 Slots (je 131.072) |
-| Speicher | 62 GB belegt, 58 GB verfügbar | Gewichte mmap'd (54 GB Page-Cache) |
+| Decode, 1 Stream, Code | **104,9 tok/s** (97,8–105,0) | Bench, 73k Kontext, n=3; drei Sitzungen über 102–107 |
+| Decode, 1 Stream, Code | **97,4 tok/s** (96,2–97,6) | gleiche Flags wie live: 393k Kontext, 3 Slots, n=3 Sitzungen |
+| Decode, 1 Stream, Code | **93,4 tok/s** | live, OpenAI-Endpunkt, Streaming, 400 tok in 4,27 s |
+| Decode, 1 Stream, Code, `temp 0,3` | 91,9 tok/s | Sampling kostet ~10 %, §5.6 |
+| Decode, 1 Stream, Code, `temp 0,7` | 92,2 tok/s | gleicher Preis; es ist das Sampling, nicht der Wert |
+| Decode, 1 Stream, Prosa | **42,1 tok/s** (41,6–44,3) | n=3; Akzeptanz nur 27–36 % |
+| Decode, Agent-Turn, 4k Prompt | 93 tok/s | n=3, Akzeptanz 88 % |
+| Decode, Agent-Turn, 35k Prompt | 55–85 tok/s | breite Streuung, Akzeptanz 63–91 %, §11.3 |
+| Decode, 3 Streams | **150,0 tok/s** aggregiert (136,4–151,9) | n=4; 50 tok/s pro Stream |
+| Token pro Vorwärtspass | 5,00 | bei 81,2 % Akzeptanz, 49,9 ms/Schritt |
+| Draft-Kopf | 1.633.332.896 B | Q8_0 außer `output.weight` = Q2_K, sha256 `91cec484…` |
+| Kontext | 393.216 Token, unified | ein gemeinsamer Pool über 3 Slots (je 131.072) |
+| Prefill, 8k Prompt | **2.397 tok/s** | gemessen 04.12.2026, Box sonst idle; 2.245 bei 86k (§6) |
+| Prefill, gleicher Prompt, zweite Instanz läuft | 1.500–1.800 tok/s | zwei Modelle auf einer Box; kein Flag-Effekt (§6) |
+| Ladezeit | 36,1 s | warmer Page-Cache |
+| Speicher | 62 GiB belegt, 58 GiB verfügbar | Gewichte per mmap (54 GiB Page-Cache) |
 | Leistung / Temperatur | 36–65 W / 67 °C | 2.522 von 3.003 MHz |
-| MTP-Trefferquote | Median 85 % (p10 59, p90 95) | mean len 1,78–1,95, n=263 |
+| MTP-Akzeptanz, Code | 81,2 % | 394 Drafts, 320 akzeptiert, pro Prompt deterministisch |
+
+Zwei Zahlen, die widersprüchlich aussehen und es nicht sind: **104,9** und
+**97,4**. Beide sind dasselbe Rezept bei 400 Token. Der Unterschied ist der
+Kontext-Pool — 73.728 gegen 393.216 — und er ist in beide Richtungen
+reproduzierbar (§5.5). Wer mit kleinem Kontext fährt, bekommt die höhere Zahl.
 
 ---
 
@@ -46,41 +76,45 @@ ohne HBM.
 |---|---|
 | Gerät | NVIDIA DGX Spark, GB10 (Grace-Blackwell, aarch64) |
 | Speicher | 121 GiB nutzbar, LPDDR5X, **273 GB/s**, kein HBM |
-| CPU | 20 Kerne (Arm) |
+| CPU | 20 Arm-Kerne |
 | OS | Ubuntu 24.04.5 LTS, Kernel 7.0.0-1025-nvidia |
 | Treiber | 580.178.04 |
 | CUDA | 13.0 |
-| llama.cpp | `1.1.1-dev`, Commit `1579b02` |
+| llama.cpp | `1.1.1-dev`, Commit `1579b02` (Laufzeit), Master-Build (Quantisierung) |
 | Build | `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=121 -DCMAKE_BUILD_TYPE=Release`, cmake 3.28.3 |
 
-Der entscheidende Punkt der Hardware: **kein HBM**. Die 273 GB/s sind der
-Flaschenhals für alles, was pro Token die Gewichte liest — und der Grund, warum
-dieses Modell hier nur mit einem MoE-und-MTP-Trick schnell wird.
+Die entscheidende Eigenschaft dieser Box ist das **Fehlen von HBM**. Die
+273 GB/s sind der Engpass für alles, was pro Token Gewichte streamt — und der
+Grund, warum dieses Modell nur mit MoE plus Speculative Decoding schnell wird.
 
 ---
 
 ## 3. Das Modell
 
-`Qwen4-35B-A3B`, Unsloth Dynamic **UD-Q8_K_XL**, zwei Shards:
+`Qwen4-35B-A3B`, Unsloth Dynamic **UD-Q8_K_XL**, auf zwei Shards, dazu der
+Vision-Projektor und der MTP-Draft-Kopf:
 
 ```
 Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf   40,5 GB
 Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf   21,8 GB
-mmproj-F16.gguf                                  Vision-Projektor
+mmproj-F16.gguf                                 Vision-Projektor
+mtp-Q8_0.gguf                                   2,0 GB  Original-Draft-Kopf
+mtp-Q8-headQ2_K.gguf                            1,63 GB unsere Variante (§5.2)
 ```
 
-Zusammen **62,3 GB auf Platte = 58,0 GiB Gewichte**.
+**62,3 GB auf der Platte = 58,0 GiB Gewichte.** Der Draft-Kopf zählt nicht zu den
+Q8-Gewichten: er wird nur vom Draft-Modell gelesen.
 
-Wichtige Metadaten (aus dem GGUF gelesen):
+Metadaten aus dem GGUF:
 
 | | |
 |---|---|
-| Blöcke | 41 |
-| Experten | 256, davon **8 aktiv** pro Token |
+| Layer | 41 |
+| Experten | 256, **8 aktiv** pro Token |
 | Embedding | 2048 |
-| Attention-Heads | 16, KV-Heads 2 |
-| Key-/Value-Länge | 256 |
-| Trainierter Kontext | 1.048.576 |
+| Attention-Köpfe | 16, KV-Köpfe 2 |
+| Key/Value-Länge | 256 |
+| Trainings-Kontext | 1.048.576 |
 | `qwen4exp.attention.indexer.top_k` | **2048** |
 
 41 = 40 Transformer-Blöcke (10 × [3 Gated DeltaNet + 1 Sparse Attention]) plus
@@ -88,32 +122,33 @@ der 1-Layer-MTP-Kopf. §5 und §8.2 zählen die 40 Blöcke.
 
 ### Warum Q8
 
-Weil es die Qualitätsvariante ist und auf dieser Maschine passt. Die Rechnung:
+Weil es die Qualitätsvariante ist und passt. Die Rechnung:
 
 ```
 58,0 GiB Gewichte
-− 20,3 GiB PLE-Tabelle   (wird indexiert, nicht pro Token gelesen)
+− 20,3 GiB PLE-Tabelle   (pro Token indiziert, nicht gestreamt)
 −  4,3 GiB dichte Teile
 = 33,4 GiB Experten
 ```
 
-Pro Token werden also gelesen:
+Pro Token werden also gestreamt:
 
 ```
 4,3 GiB (dicht) + 33,4 GiB × 8/256 (Experten) = 5,34 GiB  (= 5,74 GB)
 ```
 
-Ein Token liest also etwa **5,74 GB**. Das ist das Budget, nicht die Decke:
-gemessen werden 47–49 tok/s mit MTP und 75,6 auf Code mit DFlash2. Was einen
-Schritt begrenzt, ist der Kernel-Pfad, nicht der Speicherstrom (§6).
+Decode liegt nahe an diesem Budget: ein Schritt liest rund 11 GB — die dichten
+Gewichte einmal, die Expertenscheibe für jeden verifizierten Token, den
+Output-Kopf und den Draft-Kopf — in etwa 50 ms. Das sind **~230 GB/s von
+273 GB/s Spitze** (§6 hat die gemessene Aufteilung). Prefill ist der
+kernelgebundene Teil. Decode ist nah an der Speicherwand, deshalb ist der einzige
+Hebel dort die Zahl der Token pro Schritt.
 
 ---
 
-## 4. Der Startbefehl
+## 4. Die Kommandozeile
 
-Die vollständige Unit liegt als [`qwen4-llama.service`](qwen4-llama.service)
-(MTP) und [`qwen4-llama-dflash2.service`](qwen4-llama-dflash2.service)
-(DFlash2) bei. Eine von beiden nehmen, nicht beide.
+Die vollständige Unit steht in [`qwen4-llama.service`](qwen4-llama.service).
 
 ```
 llama-server \
@@ -126,448 +161,531 @@ llama-server \
   --cache-ram 24576 \
   --jinja --flash-attn on \
   --lazy-mode on -ot per_layer_token_embd=CPU \
-  --spec-type draft-mtp --spec-draft-n-max 1 \
+  --spec-type draft-mtp --spec-draft-n-max 5 \
+  --spec-draft-p-min 0.3 \
+  --model-draft .../mtp-Q8-headQ2_K.gguf \
   --threads 20 --host 0.0.0.0 --port 8000 --metrics
 ```
 
-`--host 0.0.0.0` macht den Server ohne Authentifizierung über alle Schnittstellen
-der Maschine erreichbar. In einem vertrauenswürdigen Heimnetz ist das
-vertretbar; wenn nicht, `--api-key` ergänzen (der Server verlangt ihn dann) oder
-auf `127.0.0.1` binden und über einen Tunnel zugreifen.
+`--host 0.0.0.0` macht den Server von jeder Schnittstelle der Maschine aus
+erreichbar, ohne Authentifizierung. Im vertrauenswürdigen Heimnetz ist das
+vertretbar; wenn nicht, `--api-key` ergänzen (der Server weist Anfragen ohne Key
+ab) oder an `127.0.0.1` binden und über einen Tunnel gehen.
 
-Viel Code? Dann die Spec-Zeile ersetzen:
+Die Flag-Namen wurden mit `llama-server --help` bei Commit `1579b02` geprüft;
+upstream benennt gelegentlich um, also die eigenen prüfen.
 
-```
-  --spec-type draft-dflash2 --spec-draft-n-max 5 \
-  --spec-draft-p-min 0.4 \
-  --model-draft .../dflash2-Q8_0.gguf \
-```
-
-§5 hat die Messungen und den Trade-off hinter dieser Wahl. Die Flag-Namen wurden
-mit `llama-server --help` bei Commit `1579b02` geprüft; upstream benennt sie
-gelegentlich um, also die eigene Version gegenchecken.
-
-### Jede Zeile, und warum sie so aussieht
+### Flag für Flag
 
 | Flag | Warum |
 |---|---|
-| `-ngl 99` | alles auf die GPU; bei unified memory ist das der einzige sinnvolle Wert |
-| `--ctx-size 393216` | 393k Token Pool. Kostet beim Start RAM, nicht pro Anfrage |
-| `--parallel 3` | drei Slots. Drei Agenten-Subagenten laufen ohne Warteschlange; der Pool ist gemeinsam |
-| `--kv-unified` | **Pflicht** bei mehreren Slots mit langem Kontext: ein gemeinsamer KV-Pool statt fester Teilung |
-| `--batch-size 4096 --ubatch-size 2048` | der optimale Bereich, siehe Tuning-Tabelle |
-| `--cache-ram 24576` | 24 GB KV-Zustände im Host-RAM; macht Folgeanfragen zum Cache-Treffer |
-| `--jinja` | nötig für Tool-Calling und die Denk-Steuerung |
-| `--flash-attn on` | ohne FA ist Prefill deutlich langsamer |
-| `--lazy-mode on -ot per_layer_token_embd=CPU` | hält die PLE-Tabelle im Host-RAM: beim Durchsatz neutral gemessen, 20 GB weniger belegt als auf der GPU |
-| `--spec-type draft-mtp --spec-draft-n-max 1` | MTP mit **einem** Draft-Token. `2` ist langsamer. Bei viel Code gegen den DFlash2-Block oben tauschen |
+| `-ngl 99` | alles auf die GPU; mit Unified Memory der einzig sinnvolle Wert |
+| `--ctx-size 393216` | 393k-Token-Pool. Kostet RAM beim Start, nicht pro Anfrage — aber siehe §5.5: er kostet ~7 % Decode |
+| `--parallel 3` | drei Slots. Drei Agent-Subagents laufen ohne Warteschlange; der Pool ist geteilt |
+| `--kv-unified` | **nötig** für mehrere Slots mit langem Kontext: ein gemeinsamer KV-Pool statt fester Aufteilung |
+| `--batch-size 4096 --ubatch-size 2048` | der Sweet Spot, siehe Tuning-Tabelle |
+| `--cache-ram 24576` | 24 GiB KV-Zustand im Host-RAM; macht Folgeanfragen zu Cache-Treffern |
+| `--jinja` | nötig für Tool-Calling und Reasoning-Steuerung |
+| `--flash-attn on` | ohne FA ist Prefill spürbar langsamer |
+| `--lazy-mode on -ot per_layer_token_embd=CPU` | hält die PLE-Tabelle im Host-RAM: gemessen neutral im Durchsatz, 20 GiB weniger belegt als auf der GPU |
+| `--spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-p-min 0,3` | MTP mit **fünf** Draft-Token und Konfidenzgrenze. Mit dem Original-Kopf war `n_max 1` optimal; der kleine Kopf verschiebt es auf 5 (§5.3) |
+| `--model-draft .../mtp-Q8-headQ2_K.gguf` | unser requantisierter Kopf, 1,63 GB statt 2,0 GB (§5.2) |
 | `--threads 20` | alle Kerne |
 
-### Tuning, das etwas gebracht hat
+### Was das Tuning tatsächlich brachte
 
 | Änderung | Prefill (8k) | Kaltstart 86k | RAM |
 |---|---|---|---|
-| Ausgangszustand (131k ctx, 1 Slot) | 1.728–1.742 tok/s | 66,9 s | — |
-| **393k ctx + `--kv-unified` + b4096/ub2048** | **2.397** | **38,6 s** | ~100 GB |
-| `--parallel 2` → `3` | — | — | drei Agenten-Ströme ohne Warteschlange |
-| zusätzlich b8192/ub4096 | im A/B-Lauf +2 % | — | +9 GB → **verworfen** |
+| Basis (131k Kontext, 1 Slot) | 1.728–1.742 tok/s | 66,9 s | — |
+| **393k Kontext + `--kv-unified` + b4096/ub2048** | **2.397** | **38,6 s** | ~100 GB |
+| `--parallel 2` → `3` | — | — | drei Agent-Streams ohne Warteschlange |
+| zusätzlich b8192/ub4096 | +2 % im A/B | — | +9 GB → **verworfen** |
 
-Die Flags wurden als Gruppe geändert; einzeln isoliert haben wir sie nicht.
-Plausibel sind die Ubatch-Größe (mehr Token pro Kernel-Aufruf) und
-`--kv-unified` (keine feste Teilung zwischen den Slots); die Kontextgröße selbst
-gehört nicht dazu, denn Prefill ist hier kernel-gebunden, nicht
-bandbreitengebunden (siehe §6). Der separate b8192/ub4096-Test stützt das: eine
-weitere Verdopplung brachte nur 2 %.
-
----
-
-## 5. Zwei Drafter, eine Entscheidung: MTP oder DFlash2
-
-llama.cpp unterstützt beide Drafter, und beide laufen auf dieser Box. DFlash2
-braucht eine eigene Modelldatei (431 MB). Sie gewinnen auf unterschiedlichen
-Lasten — das ist eine Entscheidung, kein Ranking.
-
-### MTP — der sichere Default
-
-MTP (Multi-Token Prediction) steckt im Modell. Das Modell sagt das nächste Token
-voraus, der Server prüft mehrere auf einmal:
-
-```
-n = 263 Messungen
-draft acceptance: median 0,85 | p10 0,59 | p90 0,95
-mean len:         1,78–1,95
-```
-
-Praktisch: **jeder Vorwärtspass liefert ~1,9 Token**. Ohne MTP läge der Decode
-bei ~25 tok/s. Mit MTP: 47 tok/s auf dem Prosa-Prompt, 54 auf Code.
-
-**Aber:** `--spec-draft-n-max 2` ist messbar schlechter als `1`. Zwei geratene
-Token treffen zu selten, und der Prüfaufwand steigt.
-
-### DFlash2 — der Code-Hebel
-
-DFlash2 ist ein eigener Drafter (431 MB, `dflash2-Q8_0.gguf` — ein 5-Layer-
-`DFlash2DraftModel`, das die Ziel-Layer 19/23/27/31/35 liest). Er entrauscht einen
-**Block von 8** (`dflash.block_size = 8`), also maximal 7 Draft-Token. Er lohnt
-sich nur mit Konfidenz-Schwelle — unser erster Test mit n=2/3 und `p_min 0` verlor
-insgesamt (Code +9 %, Prosa −23 %). Der faire Test, gleiche Prompts,
-`temperature=0`, `max_tokens=400`, einzeln nacheinander:
-
-| Drafter / Konfiguration | Code, 400 Tok | Prosa, 400 Tok | Acceptance (Code / Prosa) |
-|---|---|---|---|
-| MTP, n=1 | 54,3 tok/s | **47,4 tok/s** | 97 / 69 % |
-| DFlash2, n=7, `p_min 0,40` | 73,8 | 39,2 | 50 / 34 % |
-| DFlash2, n=6, `p_min 0,40` | 72,2 | 38,7 | — |
-| DFlash2, n=5, `p_min 0,35` | 75,0 | 38,4 | — |
-| **DFlash2, n=5, `p_min 0,40`** | **75,6** | **40,0** | 60 / 36 % |
-| DFlash2, n=5, `p_min 0,30` | 76,6 | 37,6 | — |
-
-Die n=5-Zeilen sind Mittel aus drei bis fünf Läufen (±1 tok/s), die n=7-Zeile ein
-Mittel aus drei. `p_min` ist steil: 0,1 zu hoch kostet 5–10 %. `n_max 5` schlägt
-7 um etwa 5 % — die letzten beiden Draft-Token werden selten akzeptiert, und
-ihre Prüfung ist nicht kostenlos. Darunter, oder mit `p_min 0,30`, gewinnt Code
-~1 % und verliert Prosa ~6 % — ein schlechter Tausch für gemischte Agentenarbeit.
-
-![DFlash2 gegen MTP auf Code und Prosa, gleiche Prompts und Einstellungen](docs/img/drafter.png)
-
-### Welchen nehmen
-
-| Last | Drafter | Flags |
-|---|---|---|
-| Chat, Prosa, Zusammenfassungen, lange Texte | **MTP** | `--spec-type draft-mtp --spec-draft-n-max 1` |
-| Code, Agenten-Tool-Schleifen, strukturierte Ausgabe | **DFlash2** | `--spec-type draft-dflash2 --spec-draft-n-max 5 --spec-draft-p-min 0.4 --model-draft .../dflash2-Q8_0.gguf` |
-
-DFlash2 ist **+39 % auf Code** und **−16 % auf Prosa** gegenüber MTP. Wer
-überwiegend Code schreibt oder einen Agenten fährt, nimmt DFlash2; wer
-überwiegend Prosa schreibt, nimmt MTP. Beide liefern saubere Ausgabe, und beide
-rufen Werkzeuge korrekt auf — geprüft mit einem Wetter-Tool und einem
-`Bash`-Tool, beide mit `finish_reason: tool_calls`.
-
-### Eine ehrliche Einschränkung
-
-Bei `temperature=0` liefern die beiden Drafter **nicht** denselben Text. MTP ist
-über Neustarts hinweg bit-identisch. DFlash2 ist pro Konfiguration ebenfalls
-deterministisch — gleiches `p_min`, gleiche Bytes — aber seine Code-Ausgabe
-unterscheidet sich in etwa 12 % der Zeichen von MTP, bei Prosa deutlich stärker.
-Beides ist zusammenhängend und gültig; die Abweichung ist ein anderes, aber
-gleichwertiges Beispiel, kein kaputter Code.
-
-Diese Abweichung ist keine Instabilität: byte-identische Wiederholungen beweisen,
-dass DFlash2 **deterministisch** ist, nicht dass es **äquivalent zum
-nicht-spekulativen Greedy** ist. Gegen eine Baseline ohne Drafter haben wir es
-nicht geprüft; wer das braucht, schaltet die Spekulation ab (`--spec-type none`)
-und vergleicht.
-
-Und: ein voller NVFP4-Stack meldet für denselben Drafter nur **+2 %** (49,1 vs.
-48,1 tok/s) — DFlash2 ist ein Q8-/Code-Hebel, kein allgemeiner.
+Diese Flags wurden als Gruppe geändert, einzeln isoliert haben wir sie nicht. Die
+plausiblen Ursachen sind die Ubatch-Größe (mehr Token pro Kernel-Launch) und
+`--kv-unified` (keine feste Aufteilung zwischen Slots); die Kontextgröße selbst
+gehört nicht dazu, weil Prefill hier rechen- und nicht bandbreitengebunden ist
+(§6). Der separate b8192/ub4096-Test stützt das: doppelt so groß brachte nur 2 %.
 
 ---
 
-## 6. Warum Prefill nicht schneller wird
+## 5. Speculative Decoding: ein Drafter, ein neu quantisierter Tensor
 
-Prefill misst jetzt 2.397 tok/s bei 8k, 2.324 bei 33k und 2.245 bei 86k — ein
-sanfter Abfall mit der Kontextlänge, keine Klippe. Darüber hinaus begrenzt die
-Engine, nicht die Box: llama.cpp startet im MoE-Pfad pro Layer und Experte eine
-eigene kleine Matrixmultiplikation, die Tensorcores bleiben weitgehend idle.
-vLLM bündelt dieselbe Arbeit in einen Kernel und erreicht das 1,9- bis 2,5-fache
-(§8). Kein Flag, das wir probiert haben, hat Prefill weiter bewegt; die Tabelle
-unten listet, was ausgeschlossen wurde.
+MTP (Multi-Token Prediction) ist im Modell eingebaut: das Modell sagt den nächsten
+Token voraus, der Server verifiziert mehrere auf einmal. Dieser Abschnitt ist die
+ganze Geschichte, wie wir von 85 auf 97 tok/s kamen, ohne ein einziges Gewicht des
+Zielmodells anzufassen.
 
-Kontrolliert und ausgeschlossen:
+### 5.1 Warum der Draft-Kopf der Engpass war
+
+Der MTP-Kopf kommt als eigene Q8_0-Datei (2,0 GB). Jeder Draft-Token liest das
+volle `output.weight` dieses Kopfes — es wird nicht über die Draft-Positionen
+gecacht (`qwen4exp.cpp:683-686`). Bei fünf Draft-Token pro Schritt sind das fünf
+volle Lesezugriffe auf 515 MB. Auf einer 273-GB/s-Box ist das echte Zeit, und sie
+liegt in dem Teil des Schritts, der nicht mit der Akzeptanz schrumpft.
+
+Gemessene Aufteilung eines Schritts (49,9 ms, 5,00 Token pro Schritt):
+
+```
+fester Teil     34 ms   Draft-Kopf-Lesen, Sampling, Launch-Overhead
+Bandbreitenteil 16 ms   Zielmodell, marginal 249 GB/s
+```
+
+Also: Bytes im *Draft-Kopf* reduzieren, nicht im Zielmodell.
+
+### 5.2 Einen Tensor quantisieren
+
+`llama-quantize` kann den Typ eines einzelnen Tensors überschreiben. Nur
+`output.weight` auf Q2_K zu requantisieren, lässt alles andere auf Q8_0:
+
+```bash
+llama-quantize --allow-requantize \
+  --output-tensor-type Q2_K \
+  mtp-Q8_0.gguf mtp-Q8-headQ2_K.gguf Q8_0
+```
+
+```
+Eingabe   2.006.806.176 B   Q8_0
+Ausgabe   1.633.332.896 B   Q8_0, output.weight = Q2_K (159 MiB statt 515)
+sha256    91cec4845ea58f38c55cf82b87db337bef9c4090b2d853f69371b368abb1540d
+```
+
+Der Hash ist reproduzierbar: der Befehl erzeugt aus dem Original-Kopf in 5,4 s
+die byte-identische Datei. Gemessen auf Code, 400 tok, `temp 0`, n≥3:
+
+| Draft-Kopf | Code-Decode | Akzeptanz | Token/Schritt |
+|---|---:|---:|---:|
+| Q8_0, alle Tensoren (`mtp-Q8_0.gguf`) | 85,0 tok/s | 80,6 % | 4,94 |
+| Q4_K, nur `output.weight` | 93,2 | 79,3 % | — |
+| Q3_K, nur `output.weight` | 92,1 | 77,5 % | — |
+| **Q2_K, nur `output.weight`** | **102–107** (Median 103) | **81,2 %** | **5,00** |
+| ganze Datei Q6_K | 87,6 | — | — |
+| ganze Datei Q4_K_M | 88,7 | — | — |
+
+Die letzten zwei Zeilen sind die Falle: den **ganzen** Kopf auf Q6_K oder Q4_K_M
+zu quantisieren ist *langsamer* als das Original, weil diese Dateien Akzeptanz an
+den Stellen verlieren, auf die es ankommt. Nur die Output-Matrix verträgt 2 Bit.
+
+![Draft-Kopf-Varianten, Code-Decode, gleiche Prompts und Einstellungen](docs/img/headquant.png)
+
+**Qualitätsprüfung.** Gleicher Prompt, `temperature=0`, Q8-Kopf gegen Q2_K-Kopf:
+
+```
+82e2c471f557ec61b5c8d4eb370c03be   1441 Byte
+diff                                leer
+```
+
+Byte-identisch. Das Zielmodell ist unberührt; der Draft schlägt nur vor, und beim
+greedy Decoding erzeugt der Verifizierer in beiden Fällen dieselben Token.
+
+### 5.3 Wie viele Draft-Token
+
+Das Optimum verschiebt sich mit dem Kopf, deshalb sind beide getrennt gelistet:
+
+| Draft-Kopf | `--spec-draft-n-max` | Code-Decode |
+|---|---:|---:|
+| Q8_0, Original | 1 | 47–54 (ältere Läufe, 300 / 400 tok) |
+| Q8_0, Original | 3 | 76,6 |
+| Q8_0, Original | 5 | 85,0 |
+| **Q2_K, nur output** | **5** | **102–107** |
+| Q2_K, nur output | 6 | 101,2 |
+
+Mit dem ursprünglichen 2,0-GB-Kopf war ein Draft-Token das Optimum und alles über
+drei schlechter — daher stammt die ältere „n_max 1"-Notiz in unserer eigenen
+Historie. Mit dem 1,63-GB-Kopf gewinnen fünf: die Bytes pro Draft-Token sind
+gefallen, also kann sich der Schritt mehr davon leisten. Position 6 wird nur zu
+10 % akzeptiert, deshalb bringt 6 nichts.
+
+`n_max 1` haben wir mit dem kleinen Kopf nicht neu gemessen. Der Verlauf ist bis
+fünf monoton und bei sechs schon flach, also ist fünf der gemessene Gipfel —
+nicht zwingend das mathematische Optimum.
+
+### 5.4 Verworfen: `--spec-draft-n-ubatch 8`
+
+Decode lag innerhalb der Streuung (101,8 gegen 103,5), aber Prefill fiel
+konsistent um 20 % (1.475 gegen 1.853 tok/s auf demselben Prompt) — das macht aus
+19 s TTFT bei 35k ganze 24 s. Nicht wert.
+
+### 5.5 Was der Kontext-Pool kostet
+
+| Kontext / Slots | Code-Decode | Anmerkung |
+|---|---:|---|
+| 73.728 / 3 | **104,9** | ein sauberer Lauf, n=3 |
+| 65.536 / 3 | 100,6 | |
+| 131.072 / 3 | 98,0 | |
+| 131.072 / 1 | 101,1 | Slot-Zahl macht keinen messbaren Unterschied |
+| 393.216 / 3 | **97,4 / 97,6 / 96,2** | drei unabhängige Sitzungen |
+| 393.216 / 1 | startet nicht | Kernel killt den Prozess — der KV-Pool passt nicht |
+
+Ein großer Pool kostet also **5–7 %** Decode. Die Zwischenpunkte sind nicht
+perfekt monoton (65k misst niedriger als 131k/1), ein Teil davon ist
+Lauf-zu-Lauf-Streuung; die 393k-Zeile ist die einzige dreifach reproduzierte. Wer
+393k nicht braucht, fährt mit 131k innerhalb der Streuung gleich schnell und hat
+deutlich mehr Luft.
+
+### 5.6 Sampling kostet 10 %, nicht 2 %
+
+| `temperature` | Code | Prosa |
+|---|---:|---:|
+| 0,0 | **102–104** | 42–44 |
+| 0,3 | 91,9 | 39,2 |
+| 0,7 | 92,2 | ~39 |
+
+Der Abfall passiert, sobald Sampling beginnt, und wird bei 0,7 nicht größer. Das
+ist der Rejection-Sampling-Pfad: bei `temperature=0` wird ein abgelehnter Draft
+einfach verworfen, beim Sampling muss neu gezogen werden. Wer eine Zahl für einen
+Chat-Client nennt, nennt ~92, nicht 103.
+
+---
+
+## 6. Wohin die Zeit geht, und wo Prefill endet
+
+Ein Decode-Schritt, gemessen:
+
+```
+49,9 ms gesamt = 34 ms fix + 16 ms Bandbreite
+                 │            │
+                 │            └── Zielmodell, marginal 249 GB/s = 91 % der Spitze
+                 └── Draft-Kopf-Lesen, Sampling, Graph-Launch
+```
+
+Diese 34 ms sind der Grund, warum es in diesem Rezept um *Bytes im Draft* geht und
+warum drei Streams 150 tok/s aggregiert erreichen (99 % der Spitzenbandbreite),
+ein einzelner aber nicht.
+
+Prefill ist eine andere Geschichte: llama.cpps MoE-Pfad startet eine kleine
+Matrixmultiplikation pro Experte pro Layer, die Tensor-Kerne bleiben weitgehend
+idle. vLLM fusioniert dieselbe Arbeit in einen Kernel und erreicht das ~1,9–2,5-
+Fache (§8). Kein Flag, das wir probiert haben, hat Prefill weiter bewegt.
+
+| Prompt | Prefill | Wandzeit |
+|---|---:|---:|
+| 8k | **2.397 tok/s** | 3,7 s für 7.225 Token |
+| 33k | 2.324 tok/s | 14,4 s für 33.025 Token |
+| 86k | 2.245 tok/s | 38,6 s für 86.025 Token |
+
+Gemessen am 04.12.2026 mit einer Server-Instanz auf der Box. **Diese Zahlen
+brauchen eine idle Box.** Läuft eine zweite llama-server-Instanz — unsere
+Messinstanz neben der Live-Unit —, misst dieselbe Prompt-Klasse **1.500–1.800
+tok/s**, und das ist kein Flag-Unterschied: beide Prozesse kopieren 58 GiB
+Gewichte in den Gerätespeicher, der Page-Cache kann nicht beides halten, und jedes
+Prefill liest neu von NVMe. Am 09.12.2026 konnten wir die Idle-Zahlen nicht
+nachprüfen, weil die Maschine in Produktion war; die Draft-Kopf-Änderung kann
+Prefill nicht beeinflussen, weil Speculative Decoding nur beim Decode läuft.
+
+Per Messung ausgeschlossen:
 
 | Verdacht | Messung | Ergebnis |
 |---|---|---|
-| Thermik/Power | 36–65 W, 67 °C, 2.522/3.003 MHz | kein Limit |
+| Thermik / Leistung | 36–65 W, 67 °C, 2.522/3.003 MHz | nicht der Limiter |
 | Kontextlänge | 49,5 tok/s bei 93k vs. 47,7 bei 1k | ~4 %, irrelevant |
-| Kleine Prompts | Kosten pro Token steigen bei kurzen Prompts | Ubatch-Unterfüllung, kein Fehler |
+| Kurze Prompts | Kosten pro Token steigen | Ubatch-Unterfüllung, erwartbar |
 
-![Prefill-Durchsatz über der Prompt-Länge und der Prefix-Cache-Effekt](docs/img/chart.png)
+![Prefill-Durchsatz über Prompt-Länge und der Prefix-Cache-Effekt](docs/img/chart.png)
 
 ---
 
-## 7. Client-Anbindung: das, was in keinem Benchmark steht
+## 7. Client-Integration: was kein Benchmark verrät
 
-Ein Agenten-Client (hier Qoder) verhält sich anders als ein Chatfenster. Fünf
-Dinge muss man dort einstellen, sonst verschenkt man den Großteil der Leistung.
+Ein Agent-Client (bei uns Qoder) verhält sich völlig anders als ein Chatfenster.
+Fünf Dinge müssen stimmen, sonst bleibt ein großer Teil der Leistung liegen.
 
-### 7.1 Kontextfenster richtig setzen
+### 7.1 Das Kontextfenster ehrlich setzen
 
-Der Client verdichtet den Verlauf bei ~80 % des eingetragenen Fensters. Steht
-dort 120k, wird bei **96k** zusammengefasst — mitten in der Arbeit, mehrfach pro
-Sitzung. Mit 200k passiert das erst bei ~160k. Das Fenster kostet **keinen**
-zusätzlichen RAM, weil der KV-Pool ohnehin komplett reserviert wird.
+Der Client verdichtet die Unterhaltung bei ~80 % seines eingestellten Fensters.
+Bei 120k fasst er also bei **96k** zusammen — mitten in der Arbeit, mehrfach pro
+Sitzung. Bei 200k verschiebt sich das auf ~160k. Das Fenster kostet **keinen**
+zusätzlichen RAM, weil der KV-Pool beim Start ohnehin voll reserviert wird.
 
-Mit `--parallel 3` und dem gemeinsamen 393k-Pool liegt die ehrliche Obergrenze
-pro Strom bei **131.072** (393.216 ÷ 3). Genau das im Client eintragen: dann
-laufen drei Agenten-Ströme mit vollem Fenster, und ein vierter wartet, statt die
-anderen auszuhungern.
+Mit `--parallel 3` auf dem 393k-Pool ist die ehrliche Obergrenze pro Stream
+**131.072** (393.216 ÷ 3). Stell den Client darauf ein: dann laufen drei
+Agent-Streams mit vollem Fenster, und ein vierter wartet, statt die anderen
+auszuhungern.
 
-### 7.2 Tool-Definitionen sind der zweite große Posten
+### 7.2 Tool-Definitionen sind der größte Kostenblock, den du kontrollierst
 
-In einem Agenten-Prompt stecken 20–24k Token reine Werkzeugschemata. Eine
-Auswertung unserer eigenen Client-Logs fand **14 Werkzeuge, die nie oder fast
-nie benutzt wurden** (VideoGen, create_team_task, TaskCreate, NotebookEdit,
-ImageSearch, Monitor …). Rausnehmen spart **5–5,6k Token pro Anfrage** —
-dauerhaft, ohne Qualitätsverlust.
+Ein Agent-Prompt trägt allein 20–24k Token Tool-Schemata. Eine Auswertung unserer
+eigenen Client-Logs fand **14 Tools, die nie oder fast nie benutzt werden**
+(VideoGen, create_team_task, TaskCreate, NotebookEdit, ImageSearch, Monitor…).
+Sie zu entfernen spart **5–5,6k Token pro Anfrage**, dauerhaft, ohne
+Qualitätsverlust.
 
-### 7.3 Der Prefix-Cache-Trick (der wichtigste Fund)
+### 7.3 Der Prefix-Cache-Trick (der wichtige)
 
-**Regel: Zusatzanweisungen niemals in den Systemprompt schreiben. Immer ans Ende
-der letzten Nutzernachricht.**
+**Regel: nie zusätzliche Anweisungen in den System-Prompt. Ans Ende der letzten
+User-Nachricht anhängen.**
 
 Der Grund ist der KV-Cache. llama.cpp erkennt einen Prompt wieder, wenn sein
-Anfang byte-identisch zum vorherigen ist. Gemessen auf dieser Maschine:
+Anfang byte-identisch zu einem früheren ist. Auf dieser Maschine gemessen:
 
 ```
-Anfrage A (kalt)              48.587 Token → 24,3 s
-Anfrage B (A + 383 Token Tail) 48.970 Token →  0,6 s   (nur 383 neu gerechnet)
+Anfrage A (kalt)                 48.587 Token → 24,3 s
+Anfrage B (A + 383-Token-Tail)   48.970 Token →  0,6 s   (nur 383 neu gerechnet)
 ```
 
-Faktor 40 in der Zeit, 127× weniger gerechnete Token. Wird dagegen der Systemprompt verändert — auch nur ein angehängter
-Satz — ist der Cache ab Byte 0 ungültig, und der komplette Verlauf wird neu
-gerechnet. Bei einer echten ~88k-Verdichtung war das der Unterschied zwischen
-**0,6 s (Cache-Treffer) und 40–48 s (kalt)**.
+~40× schneller, 127× weniger gerechnete Token. Ändere stattdessen den
+System-Prompt — auch nur um einen angehängten Satz — und der Cache ist ab Byte 0
+ungültig, was eine vollständige Neuberechnung erzwingt. Bei einer echten
+~88k-Verdichtung war das der Unterschied zwischen 0,6 s (Cache-Treffer) und
+40–48 s (kalt).
 
-Wer also eine Zusammenfassung, eine Sprachvorgabe oder eine Formatregel in den
-Agenten-Prompt injiziert, hängt sie an die letzte Nachricht:
+Wenn du also eine Zusammenfassungs-Anweisung, eine Sprachregel oder eine
+Formatvorgabe in einen Agent-Prompt injizierst, dann ans Ende:
 
 ```python
-def regel_anhaengen(payload, regel):
-    """Regel ans ENDE der letzten Nutzernachricht - nicht in den Systemprompt.
-    Sonst bricht der Prefix und llama.cpp evaluiert den Verlauf neu."""
+def append_rule(payload, rule):
+    """Ans ENDE der letzten User-Nachricht - nicht in den System-Prompt.
+    Sonst bricht das Präfix und llama.cpp rechnet die ganze Historie neu."""
     for m in reversed(payload.get("messages") or []):
         if m.get("role") != "user":
             continue
         if isinstance(m.get("content"), str):
-            m["content"] = m["content"].rstrip() + regel
+            m["content"] = m["content"].rstrip() + rule
             return True
         if isinstance(m.get("content"), list):
-            m["content"].append({"type": "text", "text": regel})
+            m["content"].append({"type": "text", "text": rule})
             return True
     return False
 ```
 
-Dieselbe Falle gilt für Werkzeugschemata: sie stehen bei Qwen im Systemblock.
-Sie bei der Verdichtung wegzulassen spart 15k Token, bricht aber den Prefix und
-kostet dadurch 40 s. **Drinlassen ist schneller als weglassen.**
+Dieselbe Falle gilt für Tool-Schemata: Qwen rendert sie in den System-Block. Sie
+für eine Verdichtung wegzulassen spart 15k Token, bricht aber das Präfix und
+kostet 40 s. **Sie zu behalten ist schneller als sie zu entfernen.**
 
-### 7.4 Verdichtung selbst
+### 7.4 Verdichten braucht kein Denken
 
-Eine Verdichtung braucht kein Denken. `enable_thinking=false` und ein hartes
-`max_tokens` machen aus einem minutenlangen Nachdenken eine 5-Sekunden-Sache.
-Die Qualität der Zusammenfassung ändert sich dadurch nicht messbar.
+Eine Verdichtung ist Zusammenfassung, kein Schlussfolgern. `enable_thinking=false`
+plus ein hartes `max_tokens` macht aus minutenlangem Grübeln fünf Sekunden. Die
+Qualität der Zusammenfassung ändert sich messbar nicht.
 
-### 7.5 Denkblöcke nicht zurückspiegeln
+### 7.5 Reasoning-Blöcke nicht zurückspiegeln
 
-Der Server warnt beim Start selbst: *„chat template supports preserving reasoning,
-it is enabled by default (may use more tokens, disable via `--no-reasoning-preserve`)"*.
-In einem Agenten-Loop mit 20 Turns heißt das: die Denkblöcke aller vorherigen
-Turns wandern bei jeder Anfrage wieder in den Prompt. Abschalten — entweder per
-Flag am Server oder im Client (`preserve_thinking=false`). Wir haben die
-Ersparnis nicht isoliert, aber sie skaliert mit der Turn-Zahl: es ist das
-angesammelte Denken der ganzen Session, nicht nur des aktuellen Turns.
+Der Server warnt beim Start: *„chat template supports preserving reasoning, it is
+enabled by default (may use more tokens, disable via `--no-reasoning-preserve`)"*.
+In einer 20-Turn-Agent-Schleife heißt das: die Reasoning-Blöcke jeder früheren
+Runde fahren in jeder Anfrage mit. Abschalten — per Server-Flag oder clientseitig
+(`preserve_thinking=false`). Die Ersparnis haben wir nicht isoliert, aber sie
+skaliert mit der Rundenzahl: es ist das angesammelte Denken der ganzen Sitzung,
+nicht nur der aktuellen Runde.
 
 ---
 
-## 8. Wie es sich vergleicht: vLLM, Basalt und wo die Lücke wirklich sitzt
+## 8. Wie es sich vergleicht: vLLM, Basalt und was der Abstand wirklich ist
 
-Alles in diesem Abschnitt kommt von **fremden Rechnern** — identische Hardware,
-identisches Modell, wo angegeben. Es ist als fremde Zahl markiert und nicht mit
-unseren eigenen Messwerten vermischt.
+Alles in diesem Abschnitt kommt von **fremden Maschinen** — identische Hardware,
+identisches Modell, wo angegeben. Es ist als Fremddaten markiert und nicht in
+unsere eigenen Zahlen gemischt.
 
-### 8.1 Dasselbe Modell, drei Runtimes
+### 8.1 Dasselbe Modell, drei Laufzeiten
 
 | | llama.cpp Q8 (hier) | vLLM FP8 | vLLM NVFP4 |
 |---|---|---|---|
 | Prefill, 8–9,6k Prompt | 2.397 tok/s @8k | ~4.090 | **~5.376** |
-| Decode 1 Stream | **47–49** | 42,2 | 48,1 |
-| Decode 4 Streams | 98,6 | 102,1 | **140,9** |
+| Decode, 1 Stream | **97** | 42,2 | 48,1 |
+| Decode, aggregiert | **150 @ 3 Streams** | 102,1 @ 4 | **140,9 @ 4** |
 | TTFT, kalt ~9,6k Prompt | ~4,4 s | 2,36 s | **1,79 s** |
-| KV-Pool | 393k, 3 Slots | 3,15 Mio. Token | 3,58 Mio. Token |
+| KV-Pool | 393k, 3 Slots | 3,15 M Token | 3,58 M Token |
 | Gewichte | 58,0 GiB | 40,7 GiB | 24,8 GiB |
-| RAM frei am Tiefpunkt | 58 GB | 33 GB | 40 GB |
-| Qualität | Q8, unverändert | FP8, unverändert | **umgerechnet, ohne Evals** |
+| Frei-RAM am Tiefpunkt | 58 GB | 33 GB | 40 GB |
+| Qualität | Q8, unberührt | FP8, unberührt | **requantisiert, keine Evals** |
 
-Die ehrliche Einordnung: **Single-Stream ist Gleichstand.** Unsere 47–49 tok/s
-gegen deren 48,1 liegen im Rauschen. Die Lücken sind Prefill (2–2,5×) und vier
-Ströme (+43 %), und beide kommen aus derselben Ursache: NVFP4 hat 24,8 GiB
-Gesamtgewichte gegen unsere 58 GiB, streamt pro Vorwärtspass also etwa 2,4 GB
-gegen unsere 5,74 GB. Das ist die Physik aus §3, kein Tuning-Fehler.
+Die Aggregat-Zeile ist nicht derselbe Test: hier drei Streams, dort vier. Pro
+Stream sind es ~50 tok/s gegen 25–35, weil unser dritter Stream noch unter die
+Bandbreitendecke passt. Als Aussage gilt „diese Box ist bei drei Streams
+gesättigt", nicht als Sieg über NVFP4.
+
+Die ehrliche Lesart: **Einzelstream-Decode entscheidet sich über Token pro
+Schritt.** Unsere 97 gegen deren 42–48 ist Draft-Akzeptanz, kein schnellerer
+Kernel. Prefill ist, wo llama.cpp das 2- bis 2,5-Fache verliert, und das liegt
+nicht am Gewichtvolumen: ein 1,6× kleineres Modell (24,8 gegen 40,7 GiB) bringt
+nur 1,3× Prefill (5.376 gegen 4.090), der Großteil des Abstands ist Kernel-Arbeit,
+nicht Bytes.
 
 Zwei nützliche Bestätigungen aus deren Messungen:
 
-- **MTP-Tiefe 1 ist auf der GB10 richtig.** Deren Sweep: MTP aus → 30,6 tok/s,
-  MTP 1 → 41–43, **MTP 3 → 35,0** (und 81,5 aggregiert bei vier Strömen,
-  *schlechter* als ganz ohne MTP). Die Box ist bandbreitenbegrenzt, jeder
-  zusätzliche Draft-Token kostet einen vollen Verify-Pass. Unser `n_max 1` ist
-  kein Kompromiss, sondern das Optimum.
-- **Die 20,5-GB-N-Gram-Tabelle kostet ~33 GiB des Budgets** im Unified Memory.
-  Deshalb lagern sie sie auf Platte aus (`--engram-config
-  '{"disk_offload":true}'`) und bekommen 5,3× mehr KV bei −1,5 % Decode. Das
-  llama.cpp-Äquivalent ist `--lazy-mode on`.
+- **Mehr Draft-Token sind nicht automatisch besser.** Ihr Sweep: MTP aus →
+  30,6 tok/s, MTP 1 → 41–43, **MTP 3 → 35,0**. Unser eigener Sweep stimmt dem bei
+  der *ursprünglichen* Kopfgröße zu (`n_max 1` schlug 3 und 2). Was das Bild
+  ändert, ist der kleinere Kopf: mit 1,63 GB gewinnt `n_max 5` um 14 %. Die Regel
+  lautet nicht „ein Draft-Token", sondern „Bytes pro Draft-Token × Token pro
+  Schritt".
+- **Die 20,5-GB-N-Gram-Tabelle kostet ~33 GiB des Budgets** im Unified Memory,
+  weshalb sie sie auf Platte auslagern (`--engram-config
+  '{"disk_offload":true}'`) für einen 5,3× größeren KV-Pool bei −1,5 % Decode. Das
+  Äquivalent in llama.cpp ist `--lazy-mode on`.
 
 ### 8.2 Eine dritte Engine: Basalt
 
 Basalt ist eine Blackwell-native Engine, die MoE-Experten resident hält. Sie fährt
-nicht diesen Checkpoint, sondern **Qwen3.8-Flash-Next** — die Architektur, auf der
-Qwen4 aufbaut (40 Layer = 10 Blöcke aus 3 Gated DeltaNet + 1 Sparse-Attention-
-Layer). Auf einem GB10-Fork:
+nicht diesen Checkpoint, sondern **Qwen3.8-Flash-Next**, die Architektur, auf der
+Qwen4 aufbaut (40 Layer = 10 Blöcke aus 3 Gated DeltaNet + 1 Sparse-Attention).
+Auf einem GB10-Fork:
 
-| Workload, ein Strom | 8k Kontext | 262k Kontext |
+| Workload, ein Stream | 8k Kontext | 262k Kontext |
 |---|---|---|
 | Chat | 59,8 tok/s | 58,5 |
 | Code | 83,6 | 82,0 |
-| Agent (Tool-Calls) | 79,2 | 78,5 |
+| Agent (Tool Calls) | 79,2 | 78,5 |
 
 Ein zweiter Nutzer auf einer anderen GB10-Box meldet 77,6 Code / 60,5 Prosa /
-99,9 langes Coding bei ~74 % Acceptance. **Der Decode fällt von 8k auf 262k
-praktisch nicht ab** — genau die Form, die ein Agenten-Client braucht.
+99,9 langer Code bei ~74 % Spekulations-Akzeptanz. **Decode fällt von 8k auf 262k
+kaum** — genau die Form, die ein Agent-Client braucht.
 
-Als Richtung behandeln, nicht als Drop-in: Es ist ein Fork eines Arm-Ports, es
-nutzt ein eigenes Pack-Format statt GGUF, und die Zahlen gelten für einen anderen
-(wenn auch eng verwandten) Checkpoint. Das A/B desselben Autors gegen vLLM zeigt
-außerdem vLLM vorn bei vier gleichzeitigen kurzen Ausgaben — „schneller" hängt
+Als Richtung behandeln, nicht als Drop-in: es ist ein Fork eines Arm-Ports, nutzt
+ein eigenes Packformat statt GGUF, und die Zahlen gelten für einen anderen (wenn
+auch eng verwandten) Checkpoint. Der A/B desselben Autors gegen vLLM zeigt
+umgekehrt vLLM vorn bei vier gleichzeitigen kurzen Ausgaben — „schneller" hängt
 also von der Last ab.
 
 ### 8.3 Was das für ein Q8-Rezept bedeutet
 
-Wer maximale Qualität pro Token auf einer Spark will und ~48 tok/s akzeptiert,
-ist mit diesem Rezept nahe am praktischen Limit. Der verbleibende Hebel sind
-**Bytes pro Token**, nicht Flags. DFlash2 zeigt, wie stark die Decke von der Last
-abhängt — auf Code sind es 75 tok/s (§5), auf Prosa bleibt es bei ~40.
+Wer maximale Qualität pro Token auf einer Spark will und ~97 tok/s auf Code /
+42 auf Prosa akzeptiert, ist mit diesem Rezept nah an der praktischen Grenze. Die
+Decke bei perfekter Draft-Akzeptanz liegt bei **107 tok/s** bei dieser
+Schrittzeit — wir sind bei 91 % davon mit 81 % Akzeptanz.
 
-Wer Durchsatz will, dessen Hebel sind **Bytes pro Token**: NVFP4 hat 24,8 GiB
-Gesamtgewichte gegen unsere 58 GiB, streamt pro Vorwärtspass also etwa 2,4 GB
-gegen unsere 5,74 GB. Das hebt den Vier-Stream-Durchsatz um ~43 % und senkt die
-Prefill-Zeit um ~60 % (2,5-facher Durchsatz). Das ist ein anderes Rezept mit
-einer anderen Qualitätsaussage, und es sollte auch so gemessen werden.
+Wer Durchsatz will, dessen Hebel ist **Bytes pro Token**: NVFP4 hat 24,8 GiB
+Gesamtgewichte gegen unsere 58 GiB, also rund 2,4 GB pro Vorwärtspass gegen unsere
+5,74 GB. Das hebt den Durchsatz bei vier Streams und senkt die Prefill-Zeit um
+~60 % (2,5× die tok/s). Das ist ein anderes Rezept mit einer anderen
+Qualitätsaussage, und es sollte als solches gemessen werden.
 
-Für ein Rezept, das „Q8 = Qualitätsvariante" verspricht, wäre NVFP4 ein Bruch:
-die Expertengewichte werden umgerechnet, und es gibt für diese Variante keine
-veröffentlichten Qualitätsmessungen.
+Für ein Rezept, das „Q8 = die Qualitätsvariante" verspricht, wäre NVFP4 ein
+Bruch: die Expertengewichte sind requantisiert, und es gibt keine
+veröffentlichten Qualitäts-Evals für diese Variante.
 
-Bekannte Fallstricke des vLLM-Wegs auf der GB10 (aus der Referenz, nicht selbst
-getestet): die Engram-Tabelle (20,5 GB) zählt gegen `--gpu-memory-utilization`
-und muss mit `{"disk_offload":true}` ausgelagert werden; NVFP4-KV scheitert auf
-SM12x, `--kv-cache-dtype fp8` ist der Ausweg; und **die Maschine friert bei
-Speicherdruck ein, statt sauber OOM zu melden** — 0,62–0,68 Auslastung plus
-ein externer Memguard, der unter 6 GB frei den Cache leert und unter 10 GB den
-Server beendet.
+Bekannte Fallen des vLLM-Pfads auf GB10 (aus der Referenz, hier nicht getestet):
+die Engram-Tabelle (20,5 GB) zählt gegen `--gpu-memory-utilization` und muss mit
+`{"disk_offload":true}` ausgelagert werden; NVFP4-KV-Cache scheitert auf SM12x,
+Workaround ist `--kv-cache-dtype fp8`; und **die Maschine friert ein, statt sauber
+zu scheitern** — 0,62–0,68 Utilization plus ein externer Speicherwächter, der
+Caches unter 6 GB frei verwirft und den Server unter 10 GB killt.
 
 ---
 
-## 9. Reproduzieren
+## 9. Nachbauen
 
 ```bash
-# 1. llama.cpp bauen (die Units erwarten ~/llama-qwen4)
+# 1. llama.cpp bauen (die Unit erwartet ~/llama-qwen4)
 git clone https://github.com/ggml-org/llama.cpp llama-qwen4 && cd llama-qwen4
 cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=121 -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j20
 
-# 2. Modell laden (2 Shards + Vision)
-#    aus dem Qwen4-35B-A3B-Repo, Ordner UD-Q8_K_XL, plus mmproj-F16.gguf
-#    Für DFlash2: RadixArk/Qwen4-35B-A3B-Dflash2 holen (Apache-2.0, 0,8 GB BF16),
-#    mit convert_hf_to_gguf.py konvertieren (Arch `dflash`) und mit
-#    llama-quantize auf Q8_0 quantisieren.
-#    Erwarteter Pfad: ~/models/qwen4-dflash2/dflash2-Q8_0.gguf
+# 2. Modell holen (2 Shards + Vision-Projektor), Ordner UD-Q8_K_XL,
+#    dazu mmproj-F16.gguf und den MTP-Draft-Kopf mtp-Q8_0.gguf (2,0 GB).
 
-# 3. Eine Unit anlegen: MTP für Prosa, DFlash2 für Code
+# 3. Den schnellen Kopf bauen - ein Befehl, 5 s, byte-identisches Ergebnis:
+./build/bin/llama-quantize --allow-requantize \
+  --output-tensor-type Q2_K \
+  ~/models/qwen4-mtp/mtp-Q8_0.gguf \
+  ~/models/qwen4-mtp/mtp-Q8-headQ2_K.gguf Q8_0
+sha256sum ~/models/qwen4-mtp/mtp-Q8-headQ2_K.gguf
+# 91cec4845ea58f38c55cf82b87db337bef9c4090b2d853f69371b368abb1540d
+# --allow-requantize ist nötig: der Quell-Kopf ist bereits Q8_0.
+
+# 4. Unit installieren
 mkdir -p ~/.config/systemd/user
-cp qwen4-llama.service ~/.config/systemd/user/            # oder:
-cp qwen4-llama-dflash2.service ~/.config/systemd/user/
-# Pfade in der Unit anpassen, dann (eine wählen):
+cp qwen4-llama.service ~/.config/systemd/user/
+# Pfade darin anpassen, dann:
 systemctl --user daemon-reload
 systemctl --user enable --now qwen4-llama
-# systemctl --user enable --now qwen4-llama-dflash2
 
-# 4. Prüfen
+# 5. Prüfen
 curl -s localhost:8000/v1/models
 curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"model":"Qwen4-35B-A3B","messages":[{"role":"user","content":"Sag nur: ok"}],"max_tokens":8}'
+  -d '{"model":"Qwen4-35B-A3B","messages":[{"role":"user","content":"Say only: ok"}],"max_tokens":8}'
 ```
 
-### Messen statt glauben
+Der Draft-Kopf ist die eine Datei, die dieses Rezept nicht aus den Zielgewichten
+erzeugen kann: es ist ein eigener 2,0-GB-GGUF, der mit der von uns genutzten
+Modellverteilung kommt. Wir haben seine Herkunft nicht dokumentiert — enthält
+deine Verteilung ihn nicht, kann Schritt 3 nicht laufen. Alles andere ist aus den
+zwei Shards reproduzierbar.
 
-`bench_step.py` erzeugt die Durchsatz- und Prefill-Zahlen oben — ein Schritt pro
-Aufruf. Die Drafter-Tabelle aus §5 kommt aus `bench_drafter.py`.
+### Messen, nicht glauben
+
+`bench_step.py` reproduziert die Durchsatz- und Prefill-Zahlen oben, ein Schritt
+pro Aufruf. `bench_agent.py` reproduziert die Agent-Turn-Zeilen in §1 (System-
+Prompt mit Nonce pro Lauf, damit der Prompt nie ein Cache-Treffer ist).
 
 ```bash
-python3 bench_step.py decode      # ein Strom, 300 Token
+python3 bench_step.py decode      # Einzelstream, 300 Token
 python3 bench_step.py prefill8    # 8k Prompt, kalt
 python3 bench_step.py prefill33
 python3 bench_step.py prefill86
 python3 bench_step.py cache       # Prefix-Cache A/B
+python3 bench_agent.py code short # 4k Agent-Turn
+python3 bench_agent.py code long   # 35k Agent-Turn
+python3 bench_concurrent.py 3      # drei parallele Agent-Turns
 ```
 
-`bench_drafter.py` erzeugt die Tabelle aus §5. Ein Prompt pro Aufruf; zwischen
-den Konfigurationen den Server neu starten, damit der Vergleich sauber ist:
+Jeder Schritt wartet zuerst, bis der Server `requests_processing 0` meldet, damit
+eine Messung nie mit echter Arbeit kollidiert. Prefill-Prompts tragen einen
+Zufalls-Nonce, was sie garantiert kalt macht. Alle Läufe mit `temperature=0`,
+400 generierte Token, Server-Timings. Server zwischen den Schritten laufen lassen
+— ein Neustart leert den Prefix-Cache. Zwischen den Schritten pausieren, nicht
+parallel feuern.
 
-```bash
-python3 bench_drafter.py code     # 400 Token, temperature 0
-python3 bench_drafter.py prose
-```
-
-Jeder Schritt wartet zuerst, bis der Server `requests_processing 0` meldet —
-eine Messung kollidiert also nie mit echter Arbeit. Die Prefill-Prompts tragen
-einen Zufalls-Nonce, damit sie garantiert kalt sind. Alle Läufe mit
-`temperature=0`. Bei `bench_step.py` den Server zwischen den Schritten laufen
-lassen (ein Neustart leert den Prefix-Cache). Bei `bench_drafter.py` pro
-Konfiguration einmal neu starten: dieser Vergleich gilt zwischen Konfigurationen,
-nicht zwischen Aufrufen. Zwischen den Schritten Pause lassen und nicht parallel
-feuern.
-
-![Die Messläufe, einzeln nacheinander](docs/img/terminal.png)
+![Die Messläufe hintereinander](docs/img/terminal.png)
 
 ---
 
-## 10. Was wir bewusst nicht machen
+## 10. Was wir bewusst nicht tun
 
 | Idee | Warum nicht |
 |---|---|
-| `--spec-draft-n-max 2` (MTP) | gemessen langsamer als 1 |
-| DFlash2-Drafter bei n=2/3, `p_min 0` | ein Drittel des Blocks; 16–26 % Acceptance, Code +9 %, Prosa −23 % |
-| DFlash2 bei n=7 | ~5 % langsamer als n=5 auf beiden Lasten — siehe §5 |
-| DFlash2 für Prosa | −16 % gegenüber MTP; dort MTP nehmen |
+| `--spec-draft-n-max 1` | das alte Optimum, als der Kopf noch 2,0 GB groß war und pro Schritt fünfmal gelesen wurde. Mit dem 1,63-GB-Kopf ist 5 besser |
+| `--spec-draft-n-max 6` | im besten Fall +0,5 %; Position 6 trifft nur zu 10 % |
+| `--spec-draft-n-ubatch 8` | −20 % Prefill ohne Decode-Gewinn |
+| den **ganzen** Draft-Kopf quantisieren | Q6_K 87,6 und Q4_K_M 88,7 tok/s — beide langsamer als Q8_0 |
+| IQ2_XXS / Q1 auf dem Kopf | `llama-quantize` verlangt dafür eine Imatrix; bricht mit Assert ab |
+| `draft-mtp,ngram-mod` | 81,4 tok/s, und die „155 tok/s" von damals waren derselbe Prompt aus dem Cache |
+| DFlash2 als Standard-Drafter | bricht bei 35k Kontext ein: 24–36 % Akzeptanz |
 | batch 8192 / ubatch 4096 | +2 % Durchsatz für +9 GB RAM |
-| 1M Kontext | 393k reichen für zwei Sessions; mehr kostet nur Pool |
-| NVFP4 | keine Qualitätsbelege, Gewichte verändert |
+| 393k Kontext mit einem Slot | passt nicht: der Kernel killt den Prozess beim Laden |
+| 1M Kontext | 393k deckt drei Sitzungen; mehr kostet nur Pool und ~7 % Decode |
+| NVFP4 | keine Qualitätsbelege, Gewichte geändert |
 
 ---
 
-## 11. Was hier nicht belegt ist
+## 11. Was hier nicht bewiesen ist
 
 Ehrlichkeit gehört in ein Rezept:
 
-1. **Die vLLM-Zahlen sind von fremder Hardware.** Gleiches Gerät, gleiches
-   Modell, andere Prompts. Der 9,6k-TTFT ist gemessen; die tok/s-Zahl ist diese
-   Messung geteilt durch die Prompt-Länge.
-2. **Der Prefix-Cache-Fix ist ausgerollt, aber noch nicht im Dauerbetrieb
-   beobachtet.** Die Mechanik ist im Labor bewiesen. Ein Client, der bei der
-   Verdichtung die Werkzeugschemata entfernt, ändert den Systemblock und erzwingt
-   einen Kaltstart; die Tools zu behalten ist der Fix. Die nächste echte
-   Verdichtung muss ihn beweisen, indem sie in Sekunden statt ~39 s fertig wird.
-3. **MTP-Acceptance schwankt stark**: über 263 Messungen Median 85 %, aber
-   p10 59 % und p90 95 %. In unseren eigenen Benchmarks sind es 97 % auf Code und
-   69 % auf Prosa — genau deshalb hilft DFlash2 dem einen und schadet dem
-   anderen. Belastbar als Zusammenfassung bleibt der Mittelwert von 1,88 Token
-   pro Vorwärtspass.
-4. **Die Basalt-Zahlen sind nicht Qwen4.** Sie gelten für Qwen3.8-Flash-Next —
-   die Architektur, auf der Qwen4 aufbaut — auf einem Community-Arm-Port mit
-   eigenem Pack-Format. Nah genug, um interessant zu sein; nicht nah genug, um
-   sie als Leistung dieses Modells zu zitieren.
+1. **Die Herkunft des Draft-Kopfes ist nicht dokumentiert.** Wir haben die Datei,
+   ihre Größe und ihren Hash (§9), und wir können unsere Variante daraus
+   byte-genau nachbauen — aber nicht das Original. Das ist die eine Lücke, die
+   ein Leser nicht selbst schließen kann.
+2. **Der Preis des Kontext-Pools ist 5–7 %, keine exakte Zahl.** Drei Sitzungen
+   stimmen bei 393k überein (96–98), aber die Zwischenpunkte (65k, 131k) sind
+   nicht monoton. Ein sauberer A/B bei 73k wurde von parallelem Produktionsverkehr
+   zerstört; wiederholt haben wir ihn nicht.
+3. **Agent-Turns mit langem Kontext sind nicht auf die Nachkommastelle
+   reproduzierbar.** Ein 35k-Agent-Turn misst zwischen 55 und 85 tok/s, weil die
+   Draft-Akzeptanz mit dem Inhalt zwischen 63 und 91 % schwankt. Die Agent-Zeilen
+   in §1 sind als Bereiche zu lesen.
+4. **Die vLLM- und Basalt-Zahlen kommen von fremder Hardware.** Gleiches Gerät,
+   andere Prompts, bei Basalt ein anderer Checkpoint. Deren 9,6k-TTFT ist
+   gemessen; die tok/s-Zahl ist diese Messung geteilt durch die Prompt-Länge.
+5. **Der Prefix-Cache-Fix ist ausgerollt, aber noch nicht im Feld beobachtet.**
+   Der Mechanismus ist im Labor solide. Die nächste echte Verdichtung muss ihn
+   beweisen, indem sie in Sekunden statt ~39 s fertig wird.
+6. **Wir haben die Kopf-Quantisierung nicht gegen eine Baseline ohne Drafter
+   geprüft.** Die Byte-Identität bei `temperature=0` ist für Q2_K-Kopf gegen
+   Q8_0-Kopf bewiesen; beide spekulieren. Greedy-Ausgabe ganz ohne Drafter wurde
+   nicht verglichen.
 
 ---
 
 ## 12. Quellen
 
 - llama.cpp — https://github.com/ggml-org/llama.cpp (Commit `1579b02`)
-- Qwen4-35B-A3B GGUF (Unsloth Dynamic Q8_K_XL)
+- Qwen4-35B-A3B GGUF (Unsloth Dynamic Q8_K_XL) inkl. MTP-Draft-Kopf
 - Referenz-Rezept vLLM FP8/NVFP4 auf GB10: https://github.com/tonyd2wild/Qwen4-35B-A3B-DGX-Spark
-- vLLM Tag-0-Support und Architekturhinweise: https://vllm.ai/blog/2026-12-04-qwen4-35b-a3b
-- N-Gram-Tabelle, Page-Cache und Row-Lookup: https://importstatic.com/ai/qwen4-35b-a3b-engram-ssd-memory
+- vLLM Day-0-Support und Architektur-Notizen: https://vllm.ai/blog/2026-12-04-qwen4-35b-a3b
+- N-Gram-Tabelle, Page-Cache und Row-Lookup-Analyse: https://importstatic.com/ai/qwen4-35b-a3b-engram-ssd-memory
 - Basalt-Engine: https://github.com/jesdga95/basalt — GB10-Port und Messungen: https://github.com/dingzhao100/basalt-arm-sm121-dgxspark
 - DFlash mit `p_min` auf GB10 (llama.cpp): https://github.com/phuongncn/qwen3.6-27b-speedhack-gx10-dgx-spark
-- DFlash2-Drafter (Apache-2.0): https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2
 - NVIDIA DGX Spark / GB10 Datenblatt (273 GB/s, 128 GB unified)
 
 ---
@@ -575,4 +693,4 @@ Ehrlichkeit gehört in ein Rezept:
 *Alle Messungen auf einer DGX Spark GB10, Ubuntu 24.04.5, llama.cpp 1.1.1-dev,
 Dezember 2026. Rezept und Messungen von
 [MichaelS1011](https://github.com/MichaelS1011). Kein Hersteller hat dieses
-Dokument bezahlt oder geprüft.*
+Dokument bezahlt oder gegengelesen.*

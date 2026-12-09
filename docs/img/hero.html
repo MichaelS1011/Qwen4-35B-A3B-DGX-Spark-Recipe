@@ -14,7 +14,7 @@
   .strip { margin-top: 30px; border-left: 4px solid #3fb950; padding: 6px 0 6px 18px;
            color: #b7c3d2; font-size: 20px; }
   .strip b { color: #e6edf5; }
-  .cards { display: flex; gap: 26px; margin-top: 58px; }
+  .cards { display: flex; gap: 26px; margin-top: 52px; }
   .card { flex: 1; background: #12161c; border: 1px solid #232b36; border-radius: 14px;
           padding: 26px 26px 24px; box-sizing: border-box; }
   .num { font-size: 62px; font-weight: 700; letter-spacing: -1.5px; line-height: 1; }
@@ -31,28 +31,28 @@
   <h1>Qwen4-35B-A3B in Q8 on one DGX Spark GB10</h1>
   <div class="sub"><b>58 GiB weights, 393k context</b> · llama.cpp 1.1.1-dev · every number here was measured on this box, one request at a time</div>
 
-  <div class="strip">The <b>DFlash2 drafter</b> is the code lever: <b>+39 % on code, −16 % on prose</b> against MTP. One drafter per workload, not one winner.</div>
+  <div class="strip">The last <b>14 %</b> came from <b>one tensor</b>: the MTP head's <b>output.weight</b> in Q2_K. Acceptance unchanged, output byte-identical at temperature 0.</div>
 
   <div class="cards">
     <div class="card">
-      <div class="num g">75.6<span> tok/s</span></div>
+      <div class="num g">97.4<span> tok/s</span></div>
       <div class="k">Decode, code</div>
-      <div class="d">DFlash2 n=5, p_min 0.4 · +39 % over MTP</div>
+      <div class="d">MTP n=5, p_min 0.3, Q2_K head · 393k context (104.9 at 73k)</div>
     </div>
     <div class="card">
-      <div class="num b">40.0<span> tok/s</span></div>
+      <div class="num b">42.1<span> tok/s</span></div>
       <div class="k">Decode, prose</div>
-      <div class="d">DFlash2 n=5 · MTP n=1: 47–49 across runs</div>
+      <div class="d">400 tok, temperature 0 · acceptance only 27–36 %</div>
     </div>
     <div class="card">
-      <div class="num g">98.6<span> tok/s</span></div>
-      <div class="k">Aggregate, four streams</div>
-      <div class="d">2.1× single stream</div>
+      <div class="num g">150.0<span> tok/s</span></div>
+      <div class="k">Aggregate, three streams</div>
+      <div class="d">99 % of the 273 GB/s bandwidth ceiling</div>
     </div>
     <div class="card">
       <div class="num y">2,397<span> tok/s</span></div>
       <div class="k">Prefill at 8k prompt</div>
-      <div class="d">2,245 at 86k · 38.6 s wall</div>
+      <div class="d">2,245 at 86k · 38.6 s wall · idle box</div>
     </div>
   </div>
 

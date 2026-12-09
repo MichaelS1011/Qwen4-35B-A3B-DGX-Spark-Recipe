@@ -1,0 +1,66 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; background: #0b0d10; }
+  .page {
+    width: 1400px; height: 640px; box-sizing: border-box; padding: 46px 60px 30px;
+    font-family: -apple-system, "Helvetica Neue", sans-serif; color: #e6edf5;
+  }
+  h1 { margin: 0; font-size: 40px; font-weight: 700; letter-spacing: -1px; }
+  .sub { margin-top: 12px; color: #93a1b3; font-size: 17px; }
+  .sub b { color: #c9d4e2; font-weight: 600; }
+  .rows { margin-top: 34px; }
+  .row { display: flex; align-items: center; height: 56px; }
+  .lab { width: 330px; font-size: 16.5px; color: #c9d4e2; }
+  .lab i { color: #6b7787; font-style: normal; font-size: 14px; }
+  .bar { height: 26px; border-radius: 5px; background: #2a3442; }
+  .bar.g { background: linear-gradient(90deg, #2f8f42, #5ad06b); }
+  .bar.d { background: #3a4553; }
+  .val { margin-left: 14px; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .val.g { color: #5ad06b; }
+  .val.d { color: #8b98a9; }
+  .foot { display: flex; justify-content: space-between; margin-top: 30px;
+          color: #6b7787; font-size: 13.5px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Quantize one tensor, not the file</h1>
+  <div class="sub">Qwen4-35B-A3B MTP draft head · <b>code decode, 400 tokens, temperature 0, median n≥3</b> · 393k context, 3 slots, n_max 5</div>
+
+  <div class="rows">
+    <div class="row">
+      <div class="lab">Q8_0, untouched <i>· 2.01 GB</i></div>
+      <div class="bar d" style="width:329px"></div><div class="val d">85.0</div>
+    </div>
+    <div class="row">
+      <div class="lab">whole file Q6_K <i>· 1.7 GB</i></div>
+      <div class="bar d" style="width:339px"></div><div class="val d">87.6</div>
+    </div>
+    <div class="row">
+      <div class="lab">whole file Q4_K_M <i>· 1.2 GB</i></div>
+      <div class="bar d" style="width:343px"></div><div class="val d">88.7</div>
+    </div>
+    <div class="row">
+      <div class="lab">Q3_K on <b>output.weight</b> <i>· 1.65 GB</i></div>
+      <div class="bar d" style="width:356px"></div><div class="val d">92.1</div>
+    </div>
+    <div class="row">
+      <div class="lab">Q4_K on <b>output.weight</b> <i>· 1.66 GB</i></div>
+      <div class="bar d" style="width:360px"></div><div class="val d">93.2</div>
+    </div>
+    <div class="row">
+      <div class="lab"><b>Q2_K on output.weight</b> <i>· 1.63 GB</i></div>
+      <div class="bar g" style="width:397px"></div><div class="val g">102–107</div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span>acceptance unchanged at 81 % · output byte-identical to the Q8 head at temperature 0</span>
+    <span>MichaelS1011</span>
+  </div>
+</div>
+</body>
+</html>
