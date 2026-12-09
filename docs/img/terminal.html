@@ -23,7 +23,7 @@
     border-bottom: 1px solid #1b212a;
   }
   .head b { color: #93a1b3; font-weight: 600; }
-  .term { padding: 16px 22px 24px; font-size: 18px; line-height: 1.55; color: #c9d4e2; white-space: pre; }
+  .term { padding: 16px 22px 26px; font-size: 17px; line-height: 1.6; color: #c9d4e2; white-space: pre; }
   .cmd { color: #6ea8fe; }
   .lbl { color: #8b98a9; }
   .num { color: #7ee787; font-weight: 600; }
@@ -35,14 +35,15 @@
 <div class="wrap"><div class="win">
   <div class="bar"><div class="dot r"></div><div class="dot y"></div><div class="dot g"></div><div class="title">spark-c2fb — qwen4 measurement</div></div>
   <div class="head"><b>DGX Spark GB10</b> · Qwen4-35B-A3B UD-Q8_K_XL · llama.cpp 1.1.1-dev (1579b02) · sequential: one request at a time, pause between steps</div>
-  <div class="term"><span class="cmd">$ python3 live.py --temp 0.0 --max 400</span>          <span class="note">live unit, port 8000</span>
-<span class="lbl">  400 Token in 4.27 s Decode =  </span><span class="num">93.4 tok/s</span><span class="note">   TTFT 1.60 s</span>
+  <div class="term"><span class="cmd">$ python3 live.py --temp 0.0 --max 400</span>         <span class="note">live unit, port 8000, streamed</span>
+<span class="lbl">  400 Token in 4.27 s Decode  =  </span><span class="num">93.4 tok/s</span>
+<span class="note">  TTFT 1.60 s · temp 0.0 · max 400</span>
 
-<span class="cmd">$ python3 bench_ref.py 8021 code 5</span>                <span class="note">same flags, 393k context</span>
-<span class="lbl">  code: median </span><span class="num">96.24 tok/s</span><span class="note"> (min 93.17, max 101.36), n=5 · acc 81.2 %</span>
-
-<span class="cmd">$ python3 bench_ref.py 8021 code 3</span>                <span class="note">bench unit, 73k context</span>
+<span class="cmd">$ python3 bench_ref.py 8021 code 3</span>               <span class="note">bench unit, 73k context</span>
 <span class="lbl">  code: median </span><span class="num">104.93 tok/s</span><span class="note"> (min 97.82, max 105.01), n=3</span>
+
+<span class="cmd">$ python3 bench_ref.py 8021 code 3</span>               <span class="note">restarted at 393k, same flags as live</span>
+<span class="lbl">  code: median </span><span class="num">97.36 tok/s</span><span class="note"> (min 96.20, max 97.64), n=3 · acc 81.2 %</span>
 
 <span class="cmd">$ python3 bench_step.py prefill8</span>
 <span class="lbl">  PREFILL    8.0k     </span> <span class="num">2397 tok/s</span><span class="note">   (7225 tok in 3.7 s)</span>
@@ -51,7 +52,9 @@
 
 <span class="cmd">$ python3 bench_step.py cache</span>
 <span class="lbl">  CACHE A cold        </span> <span class="lbl">33195 tok</span>   <span class="warm">16.5 s</span>
-<span class="lbl">  CACHE B +tail       </span> <span class="lbl">33695 tok</span>    <span class="num">0.5 s</span><span class="note">   (500 recomputed)</span></div>
+<span class="lbl">  CACHE B +tail       </span> <span class="lbl">33695 tok</span>    <span class="num">0.5 s</span><span class="note">   (500 recomputed)</span>
+
+<span class="note">  scripts: github.com/MichaelS1011/qwen4-gb10-rezept/tree/main · one job each</span></div>
 </div></div>
 </body>
 </html>

@@ -7,14 +7,17 @@ Vor jedem Schritt wird gewartet, bis die Lane frei ist - Messungen sollen nie
 mit echter Arbeit kollidieren.
 """
 import json
+import os
 import random
 import string
 import sys
 import time
 import urllib.request
 
-URL = "http://127.0.0.1:8000/v1/chat/completions"
-METRICS = "http://127.0.0.1:8000/metrics"
+PORT = int(os.environ.get("BENCH_PORT", "8000"))
+MODEL = os.environ.get("BENCH_MODEL", "Qwen4-35B-A3B")
+URL = "http://127.0.0.1:%d/v1/chat/completions" % PORT
+METRICS = "http://127.0.0.1:%d/metrics" % PORT
 BASE = ("Der Schwarzwald ist ein Mittelgebirge in Baden-Wuerttemberg. "
         "Bad Liebenzell liegt im Nagoldtal, umgeben von Fichten, Wiesen und "
         "alten Fachwerkhaeusern. Im Winter liegt oft Schnee auf den Kuppen, "
@@ -42,7 +45,7 @@ def warte(max_s=180):
 
 
 def ask(messages, max_tokens, temperature=0.0, tools=None):
-    body = {"model": "Qwen4-35B-A3B", "messages": messages,
+    body = {"model": MODEL, "messages": messages,
             "max_tokens": max_tokens, "temperature": temperature,
             "reasoning_effort": "off",
             "chat_template_kwargs": {"enable_thinking": False}}

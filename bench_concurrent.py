@@ -8,6 +8,7 @@ werden Prefill, Decode, Gesamtzeit und die Wartezeit vor dem ersten Token -
 letztere ist das, was ein Subagent als Haengen erlebt.
 """
 import json
+import os
 import random
 import string
 import sys
@@ -18,7 +19,8 @@ import urllib.request
 from bench_agent import (REQUESTS, TOOLS, acceptance_since, build_messages,
                          log_offset, wait_for_lane)
 
-URL = "http://127.0.0.1:8000/v1/chat/completions"
+URL = "http://127.0.0.1:%d/v1/chat/completions" \
+      % int(os.environ.get("BENCH_PORT", "8000"))
 
 
 def one(i, kind, barrier, out):
