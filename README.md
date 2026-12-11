@@ -16,7 +16,7 @@ a flag: it was quantizing **one
 tensor of the draft head** to 2 bit, which took code decode from 85 to 97 tok/s
 with unchanged draft acceptance and byte-identical output at `temperature=0`.
 
-![Qwen4-35B-A3B in Q8 on one DGX Spark GB10 — measured headline numbers](docs/img/hero.png)
+![Qwen4-35B-A3B in Q8 on one DGX Spark GB10 — measured headline numbers](docs/img/social.png)
 
 ## Four things worth your time
 

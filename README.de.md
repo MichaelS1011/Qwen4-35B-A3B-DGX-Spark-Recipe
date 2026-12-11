@@ -16,7 +16,7 @@ des Draft-Kopfes in 2 Bit**: Code-Decode
 von 85 auf 97 tok/s, bei unveränderter Draft-Akzeptanz und byte-identischer
 Ausgabe bei `temperature=0`.
 
-![Qwen4-35B-A3B in Q8 auf einer DGX Spark GB10 — gemessene Kernzahlen](docs/img/hero.png)
+![Qwen4-35B-A3B in Q8 auf einer DGX Spark GB10 — gemessene Kernzahlen](docs/img/social.png)
 
 ## Vier Dinge, die sich lohnen
 
