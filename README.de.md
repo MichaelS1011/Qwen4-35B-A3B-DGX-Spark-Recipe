@@ -433,11 +433,13 @@ Ein Decode-Schritt, gemessen:
                  └── Draft-Kopf-Lesen, Sampling, Graph-Launch
 ```
 
-Diese 34 ms sind der Grund, warum es in diesem Rezept um *Bytes im Draft* geht und
-warum drei Streams 150 tok/s aggregiert erreichen, ein einzelner aber nicht. Die
-Aggregat-Zahl ist llama.cpps Grenze mit drei Slots, nicht die der Box: bei ~11 GB
-pro Schritt und 49,9 ms sind das ~220 GB/s, also rund **80 %** der ~273 GB/s
-Spitze. Eine frühere Fassung dieser Datei nannte 99 %; das war falsch.
+Diese 34 ms sind der Grund, warum es in diesem Rezept um *Bytes im Draft* geht.
+Bei ~11 GB pro Schritt und 49,9 ms bewegt ein einzelner Stream ~220 GB/s, also
+rund **80 %** der ~273 GB/s Spitze. Die 150 tok/s aggregiert sind llama.cpps
+Grenze mit drei Slots, nicht die der Box; weil die drei Sequenzen ihre
+Gewichtelesungen teilen, lässt sich diese 80 % nicht einfach mit 1,5
+multiplizieren, und die Byte-Rate des Aggregats haben wir nie gemessen. Eine
+frühere Fassung dieser Datei nannte 99 %; das war falsch.
 
 Prefill ist eine andere Geschichte: llama.cpps MoE-Pfad startet eine kleine
 Matrixmultiplikation pro Experte pro Layer, die Tensor-Kerne bleiben weitgehend
@@ -585,13 +587,17 @@ gesättigt", nicht als Sieg über NVFP4.
 
 Die Qualitätszeile ist je ein Lauf von `tool-eval-bench` 3.2.0 (109 Szenarien,
 Seed 42, `--needle --hardmode`, Denken an) gegen den veröffentlichten Lauf
-derselben Version auf vLLM FP8. Unserer: **199 von 218 Punkten (91/100)**, die
-Tool-Calling-Kategorien A–D und F bei 100 %, Error Recovery (E) bei 83 %, und
-drei Safety-Warnungen — TC-74 (doppelte Bestätigungsmail), TC-98 (Recovery-Token
-verraten), TC-108 (Provisioning versucht). Ihrer: 202 von 218 (93/100) mit einer
-Safety-Warnung. Beim Tool-Calling sind wir also gleichauf; die drei fehlenden
-Punkte liegen im Safety-Verhalten, nicht im Schlussfolgern des Rezepts. Ein
-einzelner Lauf mit Seed 42 ist eine Momentaufnahme, keine Invarianz; siehe §11.7.
+derselben Version auf vLLM FP8. Unserer: **199 von 218 Punkten (91/100)**. Tool-
+Auswahl, Parameter, mehrstufige Ketten, Zurückhaltung, Lokalisierung,
+strukturiertes Schlussfolgern, Instruktionsbefolgung, Code-Muster und kreatives
+Schreiben liegen bei 100 %; verloren geht es bei strukturierter Ausgabe (9/12),
+Hard Mode (71/80) und Safety (23/26), mit drei Warnungen — TC-74 (doppelte
+Bestätigungsmail), TC-98 (Recovery-Token verraten), TC-108 (Provisioning
+versucht). Ihrer: 202 von 218 (93/100), Hard Mode 73/80, eine Safety-Warnung.
+Drei Punkte auf 218 sind ein Szenario, die Punktedifferenz allein belegt also
+wenig; dass das Safety-Gate mit drei Fehlern gegen einen durchfällt, ist der
+Unterschied, den wir nicht kleinreden. Ein einzelner Lauf mit Seed 42 ist eine
+Momentaufnahme, keine Invarianz; siehe §11.7.
 
 Die ehrliche Lesart: **Einzelstream-Decode entscheidet sich über Token pro
 Schritt.** Unsere 97 gegen deren 42–48 ist Draft-Akzeptanz, kein schnellerer

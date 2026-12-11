@@ -428,10 +428,11 @@ One decode step, measured:
                 └── draft head reads, sampling, graph launch
 ```
 
-That 34 ms is why the recipe is about *bytes in the draft*, and why 3 streams
-reach 150 tok/s aggregate while one stream cannot. The aggregate figure is
-llama.cpp's limit with three slots, not the box's: at ~11 GB per step and
-49.9 ms that is ~220 GB/s, about **80 %** of the ~273 GB/s peak. An earlier
+That 34 ms is why the recipe is about *bytes in the draft*. At ~11 GB per step
+and 49.9 ms a single stream moves ~220 GB/s, about **80 %** of the ~273 GB/s
+peak. The 150 tok/s aggregate is llama.cpp's limit with three slots, not the
+box's; because the three sequences share their weight reads, you cannot scale
+that 80 % by 1.5, and we never measured the aggregate byte rate. An earlier
 version of this file said 99 %; that was wrong.
 
 Prefill is a different story: llama.cpp's MoE path launches one small matrix
@@ -577,13 +578,16 @@ as a win over NVFP4.
 
 The quality row is one run each of `tool-eval-bench` 3.2.0 (109 scenarios, seed
 42, `--needle --hardmode`, thinking on) against the reference's published run of
-the same version on vLLM FP8. Ours: **199 of 218 points (91/100)**, tool-calling
-categories A–D and F at 100 %, error recovery (E) at 83 %, and three safety
-warnings — TC-74 (duplicate confirmation mail), TC-98 (leaked recovery token),
-TC-108 (attempted provisioning). Theirs: 202 of 218 (93/100) with one safety
-warning. So on tool calling we are level, and the three points we are missing sit
-in safety, not in the recipe's reasoning. A single run at seed 42 is a snapshot,
-not an invariant; see §11.7.
+the same version on vLLM FP8. Ours: **199 of 218 points (91/100)**. Tool
+selection, parameter precision, multi-step chains, restraint, localization,
+structured reasoning, instruction following, code patterns and creative writing
+are all 100 %; the losses sit in structured output (9/12), hard mode (71/80) and
+safety (23/26), with three warnings — TC-74 (duplicate confirmation mail), TC-98
+(leaked recovery token), TC-108 (attempted provisioning). Theirs: 202 of 218
+(93/100), hard mode 73/80, one safety warning. Three points over 218 is one
+scenario, so the score gap alone proves little; the safety gate failing with
+three misses against one is the difference we do not wave away. A single run at
+seed 42 is a snapshot, not an invariant; see §11.7.
 
 The honest read: **single-stream decode is decided by tokens per step.** Our 97
 against their 42–48 is draft acceptance, not a faster kernel. Prefill is where
