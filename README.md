@@ -35,7 +35,9 @@ with unchanged draft acceptance and byte-identical output at `temperature=0`.
 4. **The code setting is not the prose setting.** Prose accepts only 26–36 % of
    drafts, so drafts 2–5 of the default chain are mostly wasted bandwidth.
    `n_max 2 / p_min 0.4` gives **51.2 tok/s against 44.4** (+15 %) on the same
-   prompt, in four sessions. A second startup profile, not a switch (§5.7).
+   prompt, in four sessions. It is a trade, not a free win: on code the same
+   setting measures 74.4 against 102.8, so it stays a second startup profile,
+   not the default (§5.7).
 
 ---
 
@@ -58,6 +60,7 @@ and the same flags except where noted.
 | Decode, 1 stream, code, `temp 0.7` | 92.2 tok/s | same cost; it is sampling, not the value |
 | Decode, 1 stream, prose, `n_max 5` | **42–44 tok/s** | 42.1 (41.6–44.3) in the earlier session; 44.4 (44.2–44.7) re-measured 2026-12-11 at 393k/3; acceptance 26–36 % |
 | Decode, 1 stream, prose, prose profile | **51.2 tok/s** (50.7–51.7) | `n_max 2`, `p_min 0.4`, 393k/3, four sessions; +15 % over the 44.4 default, §5.7 |
+| Decode, 1 stream, code, prose profile | 74.4 tok/s (72.4–75.6) | one session at 73k/1 slot; 102.8 with the code profile in the same pass; the cost of the trade, §5.7 |
 | Decode, agent turn, 4k prompt | 93 tok/s | n=3, acceptance 88 % |
 | Decode, agent turn, 35k prompt | 55–85 tok/s | wide spread, acceptance 63–91 %, see §11.3 |
 | Decode, 3 streams | **150.0 tok/s** aggregate (136.4–151.9) | n=4; 50 tok/s per stream |
@@ -156,7 +159,8 @@ the memory wall, which is why the only lever left there is tokens per step.
 
 ## 4. The command line
 
-The full unit is in [`qwen4-llama.service`](qwen4-llama.service).
+The full unit is in [`qwen4-llama.service`](qwen4-llama.service). Its paths
+assume the layout that §9 creates under `$HOME`.
 
 ```
 llama-server \
@@ -258,10 +262,11 @@ output  1,633,332,896 B   Q8_0, output.weight = Q2_K (159 MB instead of 515 MB)
 sha256  91cec4845ea58f38c55cf82b87db337bef9c4090b2d853f69371b368abb1540d
 ```
 
-That hash is reproducible: the command above regenerates the byte-identical file
-from the original head in 5.4 s. It is the hash of **our copy** of the head; the
-upstream file was updated after we downloaded it, so its hash differs — §9 has
-both hashes and what that means for reproducing this table. Measured on code,
+That hash is reproducible: the command above regenerated the byte-identical
+file from the original head in 3.3 s on our box, with both builds named in §9.
+It is the hash of **our copy** of the head; the upstream file was updated after
+we downloaded it, so its hash differs — §9 has both hashes and what that means
+for reproducing this table. Measured on code,
 400 tok, `temp 0`, n≥3:
 
 | Draft head | Code decode | Acceptance | Tokens/step |
@@ -398,6 +403,15 @@ This is a **second profile, not a switch**. `n_max` and `p_min` are startup
 flags, so the server has to restart. The default stays at `n_max 5 / p_min 0.3`
 because that is the code optimum; use the profile only when the box serves
 mostly prose.
+
+**What it costs on code.** Same bench instance, same 73k/1-slot configuration,
+one session, n=3 each: code **102.8 tok/s** (99.1–103.6) at `5 / 0.3` and
+**74.4** (72.4–75.6) at `2 / 0.4`; prose **44.6** (44.6–44.9) and **51.5**
+(50.0–51.5) in the same pass. The profile trades ~28 % of code throughput for
+~15 % on prose. That is why it is an alternative and not the replacement: it pays
+only if most of the tokens are prose, not code or tool calls. Running both
+profiles side by side is not a way out on this box: a second full instance
+swapped the box and starved code requests (§10).
 
 ```bash
 --spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-p-min 0.4
@@ -670,12 +684,29 @@ that drops caches below 6 GB free and kills the server below 10 GB.
 
 ## 9. Reproducing it
 
+Two things to check before the first download, because both fail later rather
+than sooner:
+
+```bash
+df -h ~ | tail -1     # ~70 GB free: 62 GB model, 2 GB head, 1.6 GB build
+nvcc --version        # CUDA 13.0; without nvcc the build silently drops CUDA
+```
+
+If `git`, `cmake` or `python3` are missing on a fresh DGX OS image:
+`sudo apt-get install -y build-essential cmake git`. `hf` is the Hugging Face
+CLI: `pipx install hf` (or `pip install -U "huggingface_hub[cli]"`). The
+repository is public, no login needed. The commands below assume this repo is
+checked out at `~/qwen4-gb10-rezept`; adjust that one path if you cloned it
+elsewhere.
+
 ```bash
 # 1. Build llama.cpp at the measured commit (the unit expects ~/llama-qwen4)
-git clone https://github.com/ggml-org/llama.cpp llama-qwen4 && cd llama-qwen4
+git clone https://github.com/ggml-org/llama.cpp ~/llama-qwen4 && cd ~/llama-qwen4
 git checkout 1579b02
 cmake -B build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=121 -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j20
+cmake --build build --target llama-server llama-quantize -j"$(nproc)"
+# Name both targets: a plain `cmake --build build` did not produce the
+# quantizer on our box, and step 3 needs it.
 
 # 2. Fetch the weights and the standalone draft head from one repository
 hf download unsloth/Qwen4-35B-A3B-GGUF \
@@ -683,34 +714,64 @@ hf download unsloth/Qwen4-35B-A3B-GGUF \
   UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf \
   mmproj-F16.gguf \
   MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf \
-  --local-dir ~/models/qwen4
+  --local-dir ~/models/Qwen4-35B-A3B
+# That directory is the one the unit refers to. --local-dir keeps the repo
+# paths, so the shards land in UD-Q8_K_XL/ and the projector at the top level.
+# The head goes to its own directory, where the unit expects it:
+mkdir -p ~/models/qwen4-mtp
+mv ~/models/Qwen4-35B-A3B/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf \
+   ~/models/qwen4-mtp/mtp-Q8_0.gguf
 # Every quant in that repo already carries the MTP layer; the separate file is
 # optional there, and only needed because step 3 needs a file to requantize.
 
-# 3. Build the fast head - one command, 5 s, byte-identical result:
-./build/bin/llama-quantize --allow-requantize \
+# 3. Build the fast head - one command, ~3 s, byte-identical result:
+~/llama-qwen4/build/bin/llama-quantize --allow-requantize \
   --output-tensor-type Q2_K \
-  ~/models/qwen4/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf \
-  ~/models/qwen4/mtp-Q8-headQ2_K.gguf Q8_0
-sha256sum ~/models/qwen4/mtp-Q8-headQ2_K.gguf
+  ~/models/qwen4-mtp/mtp-Q8_0.gguf \
+  ~/models/qwen4-mtp/mtp-Q8-headQ2_K.gguf Q8_0
+sha256sum ~/models/qwen4-mtp/mtp-Q8-headQ2_K.gguf
 # 91cec4845ea58f38c55cf82b87db337bef9c4090b2d853f69371b368abb1540d
 # --allow-requantize is required: the source head is already Q8_0.
-# The hash is reproducible only with the build and the source file named here.
-# Our quantize build was llama.cpp master at 2026-12-08; a newer build may pack
-# the same quant differently.
+# Verified on 2026-12-11 with the 1579b02 build from step 1 and with our
+# 2026-12-08 master build: both produce these bytes. A later build may pack the
+# quant differently. A different hash is not a failure: check that the file is
+# ~1.63 GB and that bench_ref.py reports 100+ tok/s on code.
 
-# 4. Install the unit
+# 4. Install the unit (from a checkout of this repository; paths match step 2)
+cd ~/qwen4-gb10-rezept
 mkdir -p ~/.config/systemd/user
 cp qwen4-llama.service ~/.config/systemd/user/
-# adjust the paths inside, then:
+loginctl enable-linger "$USER"   # keep the service alive after you log out
 systemctl --user daemon-reload
 systemctl --user enable --now qwen4-llama
 
-# 5. Verify
+# 5. Verify - the first start reads ~62 GB from disk, so give it minutes;
+# the 36 s load time in §1 is a warm page cache.
 curl -s localhost:8000/v1/models
 curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model":"Qwen4-35B-A3B","messages":[{"role":"user","content":"Say only: ok"}],"max_tokens":8}'
 ```
+
+### Code or prose: which unit to enable
+
+Step 4 installs the **code** profile (`n_max 5 / p_min 0.3`), which is what every
+code number in this document was measured on. If the box serves mostly prose,
+install the second unit and stop the first — both bind port 8000, so they are
+alternatives, never a pair:
+
+```bash
+cp qwen4-llama-prose.service ~/.config/systemd/user/
+systemctl --user disable --now qwen4-llama
+systemctl --user enable --now qwen4-llama-prose
+```
+
+The switch costs one model load (~40 s warm cache) and changes draft acceptance.
+On code it measured **74.4 tok/s against 102.8** for the default (§5.7), so it is
+the wrong unit for a box that mostly runs code or tool calls.
+
+If it does not come up: `journalctl --user -u qwen4-llama -n 50 --no-pager`
+shows why the server exited, `ss -ltn | grep 8000` shows a port collision, and
+`tail -f ~/models/Qwen4-35B-A3B/server.log` shows the load progress.
 
 The draft head ships in the same repository as the weights:
 `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` inside `unsloth/Qwen4-35B-A3B-GGUF`. Two
@@ -786,6 +847,7 @@ inside the scripts are German; the surrounding documentation is English.
 | DFlash2 as the default drafter | also measured short-context now: prose 42.4 at k=3 against 44.4 for MTP, code 76.1 at k=7, acceptance 25 % → 10 % from k=3 to k=7; at 35k it collapses to 24–36 % |
 | batch 8192 / ubatch 4096 | +2 % throughput for +9 GB RAM |
 | 393k ctx with one slot | does not fit: the kernel kills the process at load |
+| two full instances, one per profile | measured 2026-12-11: the second 393k instance put the box into swap, the live unit stalled and code requests timed out, while prose measured 49.3 instead of 51.5. One model, one profile at a time |
 | 1M context | 393k covers three sessions; more only costs pool and 5–7 % decode |
 | NVFP4 | no quality evidence, weights changed |
 
