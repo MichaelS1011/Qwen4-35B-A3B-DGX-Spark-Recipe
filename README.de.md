@@ -9,15 +9,16 @@ ist, steht das dabei. Wo eine Messung fehlt, steht auch das dabei.
 *Von [MichaelS1011](https://github.com/MichaelS1011).*
 
 **Kurzfassung:** 58 GiB Q8-Gewichte, 393k Kontext, **97 tok/s auf Code** und
-**42 tok/s auf Prosa** im Einzelstream, **150 tok/s über drei parallele Streams**,
-36 s Ladezeit — auf 121 GiB gemeinsamem LPDDR5X, ohne HBM. Der größte Hebel war
-kein Flag, sondern **ein einzelner Tensor des Draft-Kopfes in 2 Bit**: Code-Decode
+**42–44 tok/s auf Prosa** im Einzelstream (**49** mit dem Prosa-Profil),
+**150 tok/s über drei parallele Streams**, 36 s Ladezeit — auf 121 GiB gemeinsamem
+LPDDR5X, ohne HBM. Der größte Hebel war kein Flag, sondern **ein einzelner Tensor
+des Draft-Kopfes in 2 Bit**: Code-Decode
 von 85 auf 97 tok/s, bei unveränderter Draft-Akzeptanz und byte-identischer
 Ausgabe bei `temperature=0`.
 
 ![Qwen4-35B-A3B in Q8 auf einer DGX Spark GB10 — gemessene Kernzahlen](docs/img/hero.png)
 
-## Drei Dinge, die sich lohnen
+## Vier Dinge, die sich lohnen
 
 1. **Ein 2-Bit-Output-Kopf ist kostenlose Geschwindigkeit.** Der MTP-Draft-Kopf
    kommt als Q8_0 (2,0 GB). Den ganzen Kopf zu quantisieren kostet Akzeptanz und
@@ -32,6 +33,11 @@ Ausgabe bei `temperature=0`.
 3. **Ein angehängter Satz im System-Prompt kann 48 Sekunden kosten.** Er
    invalidiert llama.cpps KV-Cache ab Byte 0. Derselbe Text am Ende der letzten
    User-Nachricht hält den Cache warm und ist in 0,6 s fertig (§7.3).
+4. **Die Code-Einstellung ist nicht die Prosa-Einstellung.** Prosa akzeptiert nur
+   26–36 % der Drafts, also sind Draft 2–5 der Default-Kette überwiegend
+   verschwendete Bandbreite. `n_max 3 / p_min 0,5` ergibt **49,4 tok/s gegen
+   44,4** (+11 %) auf demselben Prompt. Ein zweites Startprofil, kein Umschalter
+   (§5.7).
 
 ---
 
@@ -52,7 +58,8 @@ demselben Binary und denselben Flags, außer wo vermerkt.
 | Decode, 1 Stream, Code | **93,4 tok/s** | live, OpenAI-Endpunkt, Streaming, 400 tok in 4,27 s |
 | Decode, 1 Stream, Code, `temp 0,3` | 91,9 tok/s | Sampling kostet ~10 %, §5.6 |
 | Decode, 1 Stream, Code, `temp 0,7` | 92,2 tok/s | gleicher Preis; es ist das Sampling, nicht der Wert |
-| Decode, 1 Stream, Prosa | **42,1 tok/s** (41,6–44,3) | n=3; Akzeptanz nur 27–36 % |
+| Decode, 1 Stream, Prosa, `n_max 5` | **42–44 tok/s** | 42,1 (41,6–44,3) in der früheren Sitzung; 44,4 (44,2–44,7) neu gemessen am 11.12.2026 bei 393k/3; Akzeptanz 26–36 % |
+| Decode, 1 Stream, Prosa, Prosa-Profil | **49,4 tok/s** (49,4–49,9) | `n_max 3`, `p_min 0,5`, 393k/3; +11 % gegenüber 44,4, §5.7 |
 | Decode, Agent-Turn, 4k Prompt | 93 tok/s | n=3, Akzeptanz 88 % |
 | Decode, Agent-Turn, 35k Prompt | 55–85 tok/s | breite Streuung, Akzeptanz 63–91 %, §11.3 |
 | Decode, 3 Streams | **150,0 tok/s** aggregiert (136,4–151,9) | n=4; 50 tok/s pro Stream |
@@ -351,6 +358,47 @@ ist der Rejection-Sampling-Pfad: bei `temperature=0` wird ein abgelehnter Draft
 einfach verworfen, beim Sampling muss neu gezogen werden. Wer eine Zahl für einen
 Chat-Client nennt, nennt ~92, nicht 103.
 
+### 5.7 Das Prosa-Profil: weniger Drafts, höheres `p_min`
+
+Das Code-Optimum ist nicht das Prosa-Optimum. Prosa akzeptiert nur 26–36 % der
+Drafts, also sind Draft 2–5 einer Fünferkette überwiegend verschwendete
+Bandbreite. Ein Sweep auf dem Prosa-Prompt (400 Token, `temperature=0`,
+393k Pool / 3 Slots, n=3):
+
+| `n_max` / `p_min` | Prosa-Decode | Akzeptanz | Token/Schritt |
+|---|---:|---:|---:|
+| 5 / 0,3 (Default) | 44,4 (44,2–44,7) | 26,2 % | 2,11 |
+| 4 / 0,3 | 46,7 (45,2–47,5) | 31,1 % | 2,09 |
+| 3 / 0,3 | 45,5 (45,4–46,1) | 34,6 % | 1,90 |
+| 2 / 0,3 | 48,5 (48,1–49,4) | 46,3 % | 1,88 |
+| 1 / 0,3 | 47,9 (47,1–48,0) | 61,7 % | 1,60 |
+| 2 / 0,5 | 49,3 (49,3–49,5) | 58,2 % | 1,83 |
+| **3 / 0,5** | **49,4 (49,4–49,9)** | **48,4 %** | **2,02** |
+
+`n_max 3` mit `p_min` 0,6 (47,9) oder 0,7 (47,0) ist schlechter, `n_max 4 / p_min
+0,5` liegt bei 45,0 und `n_max 2 / p_min 0,6` bei 44,4. Das Optimum ist
+`n_max 3 / p_min 0,5`: **+11 %** gegenüber dem Default derselben Sitzung (44,4)
+und +17 % gegenüber den früher veröffentlichten 42,1. Bemerkenswert: `n_max 1`
+hat die *höchste* Akzeptanz (61,7 %) und ist trotzdem langsamer als 3 / 0,5 —
+der Gewinn ist die Kombination, nicht „weniger Drafts".
+
+Das ist ein **zweites Profil, kein Umschalter**. `n_max` und `p_min` sind
+Startflags, der Server muss neu starten. Der Default bleibt `n_max 5 / p_min 0,3`,
+weil das das Code-Optimum ist; nimm das Profil nur, wenn die Box überwiegend
+Prosa bedient.
+
+```bash
+--spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.5
+```
+
+**DFlash ist nicht die Antwort.** Der offizielle `MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf`
+(420 MB, fünf Blöcke, Blockgröße 8, Sliding Window 2.048) läuft in diesem Build
+mit `--spec-type draft-dflash`, ist aber auf beiden Lasten langsamer: Prosa
+**42,4** bei k=3, 38,5 bei k=5, 35,2 bei k=7 (Akzeptanz 25,4 % → 10,3 %); Code
+**76,1** bei k=7 (42,0 % Akzeptanz). Er schlägt bis zu acht Token pro Block vor,
+aber nur ~10 % der langen Blöcke überleben die Verifikation, und die Kosten pro
+Schritt steigen mit k. Bei 35k Kontext bricht er völlig ein (§10). MTP bleibt.
+
 ---
 
 ## 6. Wohin die Zeit geht, und wo Prefill endet
@@ -365,8 +413,10 @@ Ein Decode-Schritt, gemessen:
 ```
 
 Diese 34 ms sind der Grund, warum es in diesem Rezept um *Bytes im Draft* geht und
-warum drei Streams 150 tok/s aggregiert erreichen (99 % der Spitzenbandbreite),
-ein einzelner aber nicht.
+warum drei Streams 150 tok/s aggregiert erreichen, ein einzelner aber nicht. Die
+Aggregat-Zahl ist llama.cpps Grenze mit drei Slots, nicht die der Box: bei ~11 GB
+pro Schritt und 49,9 ms sind das ~220 GB/s, also rund **80 %** der ~273 GB/s
+Spitze. Eine frühere Fassung dieser Datei nannte 99 %; das war falsch.
 
 Prefill ist eine andere Geschichte: llama.cpps MoE-Pfad startet eine kleine
 Matrixmultiplikation pro Experte pro Layer, die Tensor-Kerne bleiben weitgehend
@@ -505,12 +555,22 @@ unsere eigenen Zahlen gemischt.
 | KV-Pool | 393k, 3 Slots | 3,15 M Token | 3,58 M Token |
 | Gewichte | 58,0 GiB | 40,7 GiB | 24,8 GiB |
 | Frei-RAM am Tiefpunkt | 58 GB | 33 GB | 40 GB |
-| Qualität | Q8, unberührt | FP8, unberührt | **requantisiert, keine Evals** |
+| Qualität | Q8, unberührt; **91/100** tool-eval | FP8, unberührt; 93/100 tool-eval | **requantisiert, keine Evals** |
 
 Die Aggregat-Zeile ist nicht derselbe Test: hier drei Streams, dort vier. Pro
 Stream sind es ~50 tok/s gegen 25–35, weil unser dritter Stream noch unter die
 Bandbreitendecke passt. Als Aussage gilt „diese Box ist bei drei Streams
 gesättigt", nicht als Sieg über NVFP4.
+
+Die Qualitätszeile ist je ein Lauf von `tool-eval-bench` 3.2.0 (109 Szenarien,
+Seed 42, `--needle --hardmode`, Denken an) gegen den veröffentlichten Lauf
+derselben Version auf vLLM FP8. Unserer: **199 von 218 Punkten (91/100)**, die
+Tool-Calling-Kategorien A–D und F bei 100 %, Error Recovery (E) bei 83 %, und
+drei Safety-Warnungen — TC-74 (doppelte Bestätigungsmail), TC-98 (Recovery-Token
+verraten), TC-108 (Provisioning versucht). Ihrer: 202 von 218 (93/100) mit einer
+Safety-Warnung. Beim Tool-Calling sind wir also gleichauf; die drei fehlenden
+Punkte liegen im Safety-Verhalten, nicht im Schlussfolgern des Rezepts. Ein
+einzelner Lauf mit Seed 42 ist eine Momentaufnahme, keine Invarianz; siehe §11.7.
 
 Die ehrliche Lesart: **Einzelstream-Decode entscheidet sich über Token pro
 Schritt.** Unsere 97 gegen deren 42–48 ist Draft-Akzeptanz, kein schnellerer
@@ -567,7 +627,8 @@ nicht öffnen können, veröffentlichen wir nicht.
 ### 8.3 Was das für ein Q8-Rezept bedeutet
 
 Wer maximale Qualität pro Token auf einer Spark will und ~97 tok/s auf Code /
-42 auf Prosa akzeptiert, ist mit diesem Rezept nah an der praktischen Grenze von
+42–44 auf Prosa (49 mit dem Prosa-Profil, §5.7) akzeptiert, ist mit diesem Rezept
+nah an der praktischen Grenze von
 **llama.cpp** auf dieser Box. Die Decke bei perfekter Draft-Akzeptanz liegt bei
 **107 tok/s** bei dieser Schrittzeit — wir sind bei 91 % davon mit 81 %
 Akzeptanz. Diese Decke setzt fünf akzeptierte Token pro 47-ms-Schritt voraus; ein
@@ -658,19 +719,21 @@ Alles andere ist aus den zwei Shards reproduzierbar.
 
 ### Messen, nicht glauben
 
-Fünf Skripte, je eine Aufgabe. `bench_ref.py` reproduziert die Zahlen aus §1:
+Sechs Skripte, je eine Aufgabe. `bench_ref.py` reproduziert die Zahlen aus §1:
 zwei feste Prompts, 400 Token, `temperature=0`, Median über die Wiederholungen.
 `live.py` schickt einen Prompt durch die Produktions-Unit und zeigt tok/s
 während der Generierung — daher kommt die 93,4-tok/s-Live-Zahl. `bench_step.py`
 deckt Prefill und Prefix-Cache ab, ein Schritt pro Aufruf. `bench_agent.py`
 reproduziert die Agent-Turn-Zeilen in §1 (System-Prompt mit Nonce pro Lauf,
 damit der Prompt nie ein Cache-Treffer ist). `bench_concurrent.py` fährt drei
-solcher Turns gleichzeitig.
+solcher Turns gleichzeitig. `sweep_prose.sh` startet pro Flag-Paar eine
+Bench-Instanz neu und erzeugt die Tabelle aus §5.7.
 
 ```bash
 python3 bench_ref.py 8021 code 3    # 400 tok, Median aus 3, ein Stream
 python3 bench_ref.py 8021 prose 3
 python3 bench_ref.py 8021 code 3 3  # drei Streams, Aggregat
+./sweep_prose.sh                   # Tabelle 5.7: Neustart pro Flag-Paar
 python3 live.py --temp 0 --max 400  # Live-Unit auf 8000, gestreamt
 BENCH_PORT=8021 python3 bench_step.py prefill8   # 8k Prompt, kalt
 BENCH_PORT=8021 python3 bench_step.py prefill33
@@ -704,13 +767,13 @@ drumherum ist englisch.
 
 | Idee | Warum nicht |
 |---|---|
-| `--spec-draft-n-max 1` | mit dem kleinen Kopf nicht gemessen. Jede unserer Reihen steigt bis fünf und ist bei sechs flach — 1 wäre also eine Vermutung gegen die Daten |
+| `--spec-draft-n-max 1` | auf Prosa 47,9 tok/s trotz höchster Akzeptanz (61,7 %), langsamer als 3 / 0,5; auf Code mit dem kleinen Kopf nicht neu gemessen |
 | `--spec-draft-n-max 6` | im besten Fall +0,5 %; Position 6 trifft nur zu 10 % |
 | `--spec-draft-n-ubatch 8` | −20 % Prefill ohne Decode-Gewinn |
 | den **ganzen** Draft-Kopf quantisieren | Q6_K 87,6 und Q4_K_M 88,7 tok/s — beide langsamer als Q8_0 |
 | IQ2_XXS / Q1 auf dem Kopf | `llama-quantize` verlangt dafür eine Imatrix; bricht mit Assert ab |
 | `draft-mtp,ngram-mod` | 81,4 tok/s, und die „155 tok/s" von damals waren derselbe Prompt aus dem Cache |
-| DFlash2 als Standard-Drafter | bricht bei 35k Kontext ein: 24–36 % Akzeptanz |
+| DFlash2 als Standard-Drafter | jetzt auch kurz gemessen: Prosa 42,4 bei k=3 gegen 44,4 mit MTP, Code 76,1 bei k=7, Akzeptanz 25 % → 10 % von k=3 auf k=7; bei 35k Kontext bricht er auf 24–36 % ein |
 | batch 8192 / ubatch 4096 | +2 % Durchsatz für +9 GB RAM |
 | 393k Kontext mit einem Slot | passt nicht: der Kernel killt den Prozess beim Laden |
 | 1M Kontext | 393k deckt drei Sitzungen; mehr kostet nur Pool und 5–7 % Decode |
@@ -747,6 +810,12 @@ Ehrlichkeit gehört in ein Rezept:
    geprüft.** Die Byte-Identität bei `temperature=0` ist für Q2_K-Kopf gegen
    Q8_0-Kopf bewiesen; beide spekulieren. Greedy-Ausgabe ganz ohne Drafter wurde
    nicht verglichen.
+7. **Der tool-eval-Score ist ein Lauf, keine Verteilung.** 91/100 (199/218) mit
+   Seed 42, Denken an, `--parallel 3`, gegen den einen veröffentlichten Lauf der
+   Referenz mit 93/100 (202/218). Ein zweiter Lauf kann mehrere Punkte wandern;
+   wir haben ihn nicht wiederholt. Die drei Safety-Szenarien, die wir verloren
+   haben (TC-74, TC-98, TC-108), sind Modellverhalten, kein Flag — lies das
+   Q8-Rezept nicht so, als würde es sie beheben.
 
 ---
 
@@ -766,6 +835,7 @@ Ehrlichkeit gehört in ein Rezept:
 - Basalt-Engine: https://github.com/jesdga95/basalt — GB10-Port und Messungen: https://github.com/dingzhao100/basalt-arm-sm121-dgxspark
 - Basalt 0.7 mit Qwen4-35B-A3B (eigenes Pack, kein GGUF): https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt
 - DFlash mit `p_min` auf GB10 (llama.cpp): https://github.com/phuongncn/qwen3.6-27b-speedhack-gx10-dgx-spark
+- tool-eval-bench 3.2.0, die Qualitätszahl in §8.1: https://github.com/SeraphimSerapis/tool-eval-bench
 - NVIDIA DGX Spark / GB10 Datenblatt (273 GB/s, 128 GB unified)
 
 ---
