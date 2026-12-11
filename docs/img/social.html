@@ -1,0 +1,130 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; background: #0b0d10; }
+  .page {
+    width: 1280px; height: 640px; box-sizing: border-box; padding: 44px 52px 34px;
+    font-family: -apple-system, "Helvetica Neue", sans-serif; color: #e6edf5;
+    position: relative; overflow: hidden; display: flex; flex-direction: column;
+  }
+  .glow {
+    position: absolute; width: 700px; height: 700px; left: 700px; top: -340px;
+    background: radial-gradient(circle, rgba(90,167,255,.10) 0%, rgba(90,167,255,0) 62%);
+    pointer-events: none;
+  }
+  .eyebrow { font-size: 12px; letter-spacing: 2.5px; color: #6f7d8f; font-weight: 600; }
+  h1 { margin: 14px 0 0; font-size: 38px; font-weight: 700; letter-spacing: -1px; line-height: 1.1; }
+  h1 .q { color: #5ad06b; }
+  .sub { margin-top: 10px; font-size: 15px; color: #93a1b3; }
+  .sub b { color: #c9d4e2; font-weight: 600; }
+
+  .cards { display: flex; gap: 16px; margin-top: 28px; }
+  .card {
+    flex: 1; background: #12161c; border: 1px solid #232b36; border-radius: 12px;
+    padding: 22px 19px 20px; box-sizing: border-box; height: 244px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .num { font-size: 58px; font-weight: 700; letter-spacing: -1.5px; line-height: 1; white-space: nowrap; }
+  .num span { font-size: 16px; font-weight: 500; color: #93a1b3; letter-spacing: 0; margin-left: 5px; }
+  .g { color: #5ad06b; } .b { color: #5aa7ff; } .y { color: #f2c14e; }
+  .k { font-size: 15px; font-weight: 600; color: #e6edf5; margin-top: 11px; }
+  .d { font-size: 12.5px; color: #8b98a9; line-height: 1.4; }
+
+  .facts { display: flex; gap: 16px; margin-top: auto; }
+  .fact { flex: 1; border-top: 1px solid #1e252f; padding-top: 14px; }
+  .fact .fl { font-size: 10.5px; letter-spacing: 1.6px; color: #64707f; font-weight: 600; }
+  .fact .fv { margin-top: 6px; font-size: 13.5px; color: #aab6c5; }
+  .fact .fv b { color: #e6edf5; font-weight: 600; }
+
+  .footer { display: flex; justify-content: space-between; align-items: baseline;
+            margin-top: 22px;
+            color: #5f6b7a; font-size: 12.5px; }
+  .footer b { color: #9fabb9; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="page" id="page">
+  <div class="glow"></div>
+
+  <div class="eyebrow">ONE DGX SPARK GB10 &nbsp;·&nbsp; NO HBM &nbsp;·&nbsp; 273 GB/s</div>
+  <h1><span class="q">Qwen4-35B-A3B</span> in Q8, on one box</h1>
+  <div class="sub"><b>58 GiB weights, 393k context, 3 slots</b> · llama.cpp · measured, not estimated</div>
+
+  <div class="cards">
+    <div class="card">
+      <div>
+        <div class="num g">104.9<span>tok/s</span></div>
+        <div class="k">Code, single stream</div>
+      </div>
+      <div class="d">at 73k context · 97.4 at 393k / 3 slots</div>
+    </div>
+    <div class="card">
+      <div>
+        <div class="num b">51.2<span>tok/s</span></div>
+        <div class="k">Prose, prose profile</div>
+      </div>
+      <div class="d">44.4 at the code default · costs 28 % on code</div>
+    </div>
+    <div class="card">
+      <div>
+        <div class="num g">150.0<span>tok/s</span></div>
+        <div class="k">Three streams</div>
+      </div>
+      <div class="d">aggregate · one stream moves ~80 % of peak</div>
+    </div>
+    <div class="card">
+      <div>
+        <div class="num y">2,397<span>tok/s</span></div>
+        <div class="k">Prefill, 8k prompt</div>
+      </div>
+      <div class="d">2,245 at 86k · box otherwise idle</div>
+    </div>
+  </div>
+
+  <div class="facts">
+    <div class="fact">
+      <div class="fl">+14 % CODE</div>
+      <div class="fv"><b>one tensor</b>: output.weight in Q2_K, acceptance unchanged</div>
+    </div>
+    <div class="fact">
+      <div class="fl">DRAFT ACCEPTANCE</div>
+      <div class="fv"><b>81.2 %</b> · 5.00 tokens per forward pass</div>
+    </div>
+    <div class="fact">
+      <div class="fl">LOAD / MEMORY</div>
+      <div class="fv"><b>36 s</b> warm cache · 62 GiB of 121 GiB</div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span>MTP draft · output.weight Q2_K · llama.cpp 1.1.1-dev</span>
+    <span>github.com/MichaelS1011/Qwen4-35B-A3B-DGX-Spark-Recipe</span>
+  </div>
+</div>
+<script>
+  const q = new URLSearchParams(location.search);
+  const t = q.has('t') ? parseFloat(q.get('t')) : 99;
+  const ease = x => 1 - Math.pow(1 - Math.min(1, Math.max(0, x)), 3);
+  const still = t >= 90;
+
+  document.querySelectorAll('.card, .fact').forEach((el, i) => {
+    const p = still ? 1 : ease((t - 0.05 * i) / 0.45);
+    el.style.opacity = p;
+    el.style.transform = 'translateY(' + ((1 - p) * 16).toFixed(2) + 'px)';
+  });
+
+  ['.eyebrow', 'h1', '.sub', '.footer'].forEach((sel, i) => {
+    const el = document.querySelector(sel);
+    const p = still ? 1 : ease((t - 0.03 * i) / 0.4);
+    el.style.opacity = p;
+  });
+
+  if (!still) {
+    const out = t < 2.3 ? 1 : 1 - ease((t - 2.3) / 0.55);
+    document.getElementById('page').style.opacity = out.toFixed(3);
+  }
+</script>
+</body>
+</html>
