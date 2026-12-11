@@ -9,7 +9,7 @@ else's hardware, it says so. Where a measurement is missing, it says that too.
 *By [MichaelS1011](https://github.com/MichaelS1011).*
 
 **Bottom line:** 58 GiB of Q8 weights, 393k tokens of context, **97 tok/s on
-code** and **42–44 tok/s on prose** single-stream (**49** with the prose
+code** and **42–44 tok/s on prose** single-stream (**51** with the prose
 profile), **150 tok/s across three parallel streams**, 36 s load time — on
 121 GiB of shared LPDDR5X, with no HBM anywhere. The single biggest lever was not
 a flag: it was quantizing **one
@@ -34,8 +34,8 @@ with unchanged draft acceptance and byte-identical output at `temperature=0`.
    the last user message keeps the cache warm and finishes in 0.6 s (§7.3).
 4. **The code setting is not the prose setting.** Prose accepts only 26–36 % of
    drafts, so drafts 2–5 of the default chain are mostly wasted bandwidth.
-   `n_max 3 / p_min 0.5` gives **49.4 tok/s against 44.4** (+11 %) on the same
-   prompt. A second startup profile, not a switch (§5.7).
+   `n_max 2 / p_min 0.4` gives **51.2 tok/s against 44.4** (+15 %) on the same
+   prompt, in four sessions. A second startup profile, not a switch (§5.7).
 
 ---
 
@@ -57,7 +57,7 @@ and the same flags except where noted.
 | Decode, 1 stream, code, `temp 0.3` | 91.9 tok/s | sampling costs ~10 %, see §5.6 |
 | Decode, 1 stream, code, `temp 0.7` | 92.2 tok/s | same cost; it is sampling, not the value |
 | Decode, 1 stream, prose, `n_max 5` | **42–44 tok/s** | 42.1 (41.6–44.3) in the earlier session; 44.4 (44.2–44.7) re-measured 2026-12-11 at 393k/3; acceptance 26–36 % |
-| Decode, 1 stream, prose, prose profile | **49.4 tok/s** (49.4–49.9) | `n_max 3`, `p_min 0.5`, 393k/3; +11 % over the 44.4 default, §5.7 |
+| Decode, 1 stream, prose, prose profile | **51.2 tok/s** (50.7–51.7) | `n_max 2`, `p_min 0.4`, 393k/3, four sessions; +15 % over the 44.4 default, §5.7 |
 | Decode, agent turn, 4k prompt | 93 tok/s | n=3, acceptance 88 % |
 | Decode, agent turn, 35k prompt | 55–85 tok/s | wide spread, acceptance 63–91 %, see §11.3 |
 | Decode, 3 streams | **150.0 tok/s** aggregate (136.4–151.9) | n=4; 50 tok/s per stream |
@@ -358,7 +358,8 @@ for a chat client, quote ~92, not 103.
 
 The code optimum is not the prose optimum. Prose accepts only 26–36 % of drafts,
 so drafts 2–5 of a five-token chain are mostly wasted bandwidth. One sweep on the
-prose prompt (400 tokens, `temperature=0`, 393k pool / 3 slots, n=3) gives:
+prose prompt (400 tokens, `temperature=0`, 393k pool / 3 slots, n=3 per session)
+gives:
 
 | `n_max` / `p_min` | Prose decode | Acceptance | Tokens/step |
 |---|---:|---:|---:|
@@ -368,13 +369,30 @@ prose prompt (400 tokens, `temperature=0`, 393k pool / 3 slots, n=3) gives:
 | 2 / 0.3 | 48.5 (48.1–49.4) | 46.3 % | 1.88 |
 | 1 / 0.3 | 47.9 (47.1–48.0) | 61.7 % | 1.60 |
 | 2 / 0.5 | 49.3 (49.3–49.5) | 58.2 % | 1.83 |
-| **3 / 0.5** | **49.4 (49.4–49.9)** | **48.4 %** | **2.02** |
+| 3 / 0.5 | 49.8 (49.5–50.1) | 48.4 % | 2.02 |
 
-`n_max 3` with `p_min` 0.6 (47.9) or 0.7 (47.0) is worse, `n_max 4 / p_min 0.5`
-is 45.0, and `n_max 2 / p_min 0.6` is 44.4. The peak is `n_max 3 / p_min 0.5`:
-**+11 %** over the same-session default (44.4) and +17 % over the 42.1 published
-earlier. Note that `n_max 1` has the *highest* acceptance (61.7 %) and is still
-slower than 3 / 0.5 — the gain is the combination, not "fewer drafts".
+The `n_max` column at `p_min` 0.3 is not monotone — four drafts beat three, and
+two beat both — but the bigger lever turned out to be `p_min`. A second sweep at
+`n_max 2` (two sessions unless noted):
+
+| `p_min` | Prose decode | Session range | Sessions |
+|---|---:|---|---:|
+| 0.30 | 48.5 | 48.1–49.4 | 1 |
+| 0.35 | 51.8 | 50.9–52.5 | 2 |
+| 0.38 | 50.5 | 49.6–51.4 | 2 |
+| **0.40** | **51.2** | **50.7–51.7** | **4** |
+| 0.45 | 48.9 | 48.4–49.4 | 2 |
+| 0.50 | 49.3 | 49.3–49.5 | 1 |
+
+0.35–0.40 is a plateau, not a spike, and both edges fall back to ~49. We quote
+0.40 because it rests on four sessions; the twelve individual runs behind it span
+49.4–51.8. Against the same-session default (44.4) that is **+15 %**, against the
+42.1 published earlier **+22 %** — and the acceptance is identical in all four
+sessions: 383 drafts proposed, 189 accepted, 49.3 %, 1.90 tokens per step.
+
+Note that `n_max 1` has the *highest* acceptance (61.7 % at 0.3, 70 % at 0.5) and
+is still slower than two drafts. The gain is not "fewer drafts", it is dropping
+the drafts that would be rejected anyway.
 
 This is a **second profile, not a switch**. `n_max` and `p_min` are startup
 flags, so the server has to restart. The default stays at `n_max 5 / p_min 0.3`
@@ -382,8 +400,12 @@ because that is the code optimum; use the profile only when the box serves
 mostly prose.
 
 ```bash
---spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.5
+--spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-p-min 0.4
 ```
+
+The repo has that as a second unit, [`qwen4-llama-prose.service`](qwen4-llama-prose.service).
+Both units bind port 8000, so they are alternatives, not a pair: stop one before
+you start the other.
 
 **DFlash is not the answer.** The official `MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf`
 (420 MB, five blocks, block size 8, sliding window 2,048) runs in this build
@@ -615,7 +637,7 @@ longer answers publicly, and a number we cannot open is not one we publish.
 ### 8.3 What this means for a Q8 recipe
 
 If you want maximum quality per token on one Spark and you accept ~97 tok/s on
-code / 42–44 on prose (49 with the prose profile, §5.7), this recipe is close to
+code / 42–44 on prose (51 with the prose profile, §5.7), this recipe is close to
 **llama.cpp's** practical limit on this box. The ceiling at perfect draft
 acceptance is **107 tok/s** at this step
 time — we are at 91 % of that with 81 % acceptance. That ceiling assumes five
@@ -751,7 +773,7 @@ inside the scripts are German; the surrounding documentation is English.
 
 | Idea | Why not |
 |---|---|
-| `--spec-draft-n-max 1` | on prose 47.9 tok/s despite the highest acceptance (61.7 %), slower than 3 / 0.5; on code not re-measured with the small head |
+| `--spec-draft-n-max 1` | on prose 47.9 tok/s at 61.7 % acceptance — the highest of any setting — and still slower than 2 / 0.4; on code not re-measured with the small head |
 | `--spec-draft-n-max 6` | +0.5 % at best; position 6 is right 10 % of the time |
 | `--spec-draft-n-ubatch 8` | −20 % prefill for no decode gain |
 | quantize the **whole** draft head | Q6_K 87.6 and Q4_K_M 88.7 tok/s — both slower than Q8_0 |

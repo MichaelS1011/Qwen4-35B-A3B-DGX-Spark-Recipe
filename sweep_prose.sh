@@ -9,8 +9,9 @@
 # Usage:  ./sweep_prose.sh
 # Env:    BIN, MODEL, MMPROJ, DRAFT, OUT (defaults below), PORT=8021
 #
-# Roughly 8 minutes for the seven combinations listed. Every run is
-# temperature=0, thinking off, 400 generated tokens.
+# Roughly 12 minutes for the eleven combinations listed. Every run is
+# temperature=0, thinking off, 400 generated tokens. Each session is n=3;
+# the profile rows in 5.7 rest on several sessions, so run the script twice.
 
 set -u
 
@@ -71,8 +72,8 @@ echo "### stop live $(date +%H:%M:%S)" | tee -a "$OUT"
 systemctl --user stop "$SERVICE"
 sleep 10
 
-for combo in "5 0.3" "4 0.3" "3 0.3" "2 0.3" "1 0.3" "2 0.5" "3 0.5"; do
-  set -- $combo
+run_one() {
+  set -- $1
   N=$1; P=$2
   echo "### combo n=$N p=$P $(date +%H:%M:%S)" | tee -a "$OUT"
   start_srv "$N" "$P"
@@ -81,13 +82,23 @@ for combo in "5 0.3" "4 0.3" "3 0.3" "2 0.3" "1 0.3" "2 0.5" "3 0.5"; do
     echo "### START FAILED rc=$rc n=$N p=$P" | tee -a "$OUT"
     tail -5 "$SRVLOG" >> "$OUT"
     stop_srv
-    continue
+    return
   fi
   echo "### ready $(date +%H:%M:%S)" | tee -a "$OUT"
   sleep 2
   python3 "$HERE/bench_ref.py" "$PORT" prose 1 >> "$OUT" 2>&1
   python3 "$HERE/bench_ref.py" "$PORT" prose 3 >> "$OUT" 2>&1
   stop_srv
+}
+
+# first table: n_max sweep
+for combo in "5 0.3" "4 0.3" "3 0.3" "2 0.3" "1 0.3" "2 0.5" "3 0.5"; do
+  run_one "$combo"
+done
+
+# second table: p_min sweep at n_max 2
+for combo in "2 0.35" "2 0.38" "2 0.4" "2 0.45"; do
+  run_one "$combo"
 done
 
 echo "### start live $(date +%H:%M:%S)" | tee -a "$OUT"

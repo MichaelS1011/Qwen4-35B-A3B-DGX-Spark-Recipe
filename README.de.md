@@ -9,7 +9,7 @@ ist, steht das dabei. Wo eine Messung fehlt, steht auch das dabei.
 *Von [MichaelS1011](https://github.com/MichaelS1011).*
 
 **Kurzfassung:** 58 GiB Q8-Gewichte, 393k Kontext, **97 tok/s auf Code** und
-**42–44 tok/s auf Prosa** im Einzelstream (**49** mit dem Prosa-Profil),
+**42–44 tok/s auf Prosa** im Einzelstream (**51** mit dem Prosa-Profil),
 **150 tok/s über drei parallele Streams**, 36 s Ladezeit — auf 121 GiB gemeinsamem
 LPDDR5X, ohne HBM. Der größte Hebel war kein Flag, sondern **ein einzelner Tensor
 des Draft-Kopfes in 2 Bit**: Code-Decode
@@ -35,9 +35,9 @@ Ausgabe bei `temperature=0`.
    User-Nachricht hält den Cache warm und ist in 0,6 s fertig (§7.3).
 4. **Die Code-Einstellung ist nicht die Prosa-Einstellung.** Prosa akzeptiert nur
    26–36 % der Drafts, also sind Draft 2–5 der Default-Kette überwiegend
-   verschwendete Bandbreite. `n_max 3 / p_min 0,5` ergibt **49,4 tok/s gegen
-   44,4** (+11 %) auf demselben Prompt. Ein zweites Startprofil, kein Umschalter
-   (§5.7).
+   verschwendete Bandbreite. `n_max 2 / p_min 0,4` ergibt **51,2 tok/s gegen
+   44,4** (+15 %) auf demselben Prompt, in vier Sitzungen. Ein zweites
+   Startprofil, kein Umschalter (§5.7).
 
 ---
 
@@ -59,7 +59,7 @@ demselben Binary und denselben Flags, außer wo vermerkt.
 | Decode, 1 Stream, Code, `temp 0,3` | 91,9 tok/s | Sampling kostet ~10 %, §5.6 |
 | Decode, 1 Stream, Code, `temp 0,7` | 92,2 tok/s | gleicher Preis; es ist das Sampling, nicht der Wert |
 | Decode, 1 Stream, Prosa, `n_max 5` | **42–44 tok/s** | 42,1 (41,6–44,3) in der früheren Sitzung; 44,4 (44,2–44,7) neu gemessen am 11.12.2026 bei 393k/3; Akzeptanz 26–36 % |
-| Decode, 1 Stream, Prosa, Prosa-Profil | **49,4 tok/s** (49,4–49,9) | `n_max 3`, `p_min 0,5`, 393k/3; +11 % gegenüber 44,4, §5.7 |
+| Decode, 1 Stream, Prosa, Prosa-Profil | **51,2 tok/s** (50,7–51,7) | `n_max 2`, `p_min 0,4`, 393k/3, vier Sitzungen; +15 % gegenüber 44,4, §5.7 |
 | Decode, Agent-Turn, 4k Prompt | 93 tok/s | n=3, Akzeptanz 88 % |
 | Decode, Agent-Turn, 35k Prompt | 55–85 tok/s | breite Streuung, Akzeptanz 63–91 %, §11.3 |
 | Decode, 3 Streams | **150,0 tok/s** aggregiert (136,4–151,9) | n=4; 50 tok/s pro Stream |
@@ -363,7 +363,7 @@ Chat-Client nennt, nennt ~92, nicht 103.
 Das Code-Optimum ist nicht das Prosa-Optimum. Prosa akzeptiert nur 26–36 % der
 Drafts, also sind Draft 2–5 einer Fünferkette überwiegend verschwendete
 Bandbreite. Ein Sweep auf dem Prosa-Prompt (400 Token, `temperature=0`,
-393k Pool / 3 Slots, n=3):
+393k Pool / 3 Slots, n=3 pro Sitzung):
 
 | `n_max` / `p_min` | Prosa-Decode | Akzeptanz | Token/Schritt |
 |---|---:|---:|---:|
@@ -373,14 +373,31 @@ Bandbreite. Ein Sweep auf dem Prosa-Prompt (400 Token, `temperature=0`,
 | 2 / 0,3 | 48,5 (48,1–49,4) | 46,3 % | 1,88 |
 | 1 / 0,3 | 47,9 (47,1–48,0) | 61,7 % | 1,60 |
 | 2 / 0,5 | 49,3 (49,3–49,5) | 58,2 % | 1,83 |
-| **3 / 0,5** | **49,4 (49,4–49,9)** | **48,4 %** | **2,02** |
+| 3 / 0,5 | 49,8 (49,5–50,1) | 48,4 % | 2,02 |
 
-`n_max 3` mit `p_min` 0,6 (47,9) oder 0,7 (47,0) ist schlechter, `n_max 4 / p_min
-0,5` liegt bei 45,0 und `n_max 2 / p_min 0,6` bei 44,4. Das Optimum ist
-`n_max 3 / p_min 0,5`: **+11 %** gegenüber dem Default derselben Sitzung (44,4)
-und +17 % gegenüber den früher veröffentlichten 42,1. Bemerkenswert: `n_max 1`
-hat die *höchste* Akzeptanz (61,7 %) und ist trotzdem langsamer als 3 / 0,5 —
-der Gewinn ist die Kombination, nicht „weniger Drafts".
+Die `n_max`-Spalte bei `p_min` 0,3 ist nicht monoton — vier Drafts schlagen drei,
+zwei schlagen beide —, aber der größere Hebel war `p_min`. Ein zweiter Sweep bei
+`n_max 2` (zwei Sitzungen, wo nicht anders vermerkt):
+
+| `p_min` | Prosa-Decode | Sitzungsspanne | Sitzungen |
+|---|---:|---|---:|
+| 0,30 | 48,5 | 48,1–49,4 | 1 |
+| 0,35 | 51,8 | 50,9–52,5 | 2 |
+| 0,38 | 50,5 | 49,6–51,4 | 2 |
+| **0,40** | **51,2** | **50,7–51,7** | **4** |
+| 0,45 | 48,9 | 48,4–49,4 | 2 |
+| 0,50 | 49,3 | 49,3–49,5 | 1 |
+
+0,35–0,40 ist ein Plateau, keine Spitze, und beide Ränder fallen auf ~49 zurück.
+Wir nennen 0,40, weil es auf vier Sitzungen ruht; die zwölf einzelnen Läufe
+dahinter spannen 49,4–51,8. Gegenüber dem Default derselben Sitzung (44,4) sind
+das **+15 %**, gegenüber den früher veröffentlichten 42,1 **+22 %** — und die
+Akzeptanz ist in allen vier Sitzungen identisch: 383 Drafts vorgeschlagen, 189
+akzeptiert, 49,3 %, 1,90 Token pro Schritt.
+
+Bemerkenswert: `n_max 1` hat die *höchste* Akzeptanz (61,7 % bei 0,3; 70 % bei
+0,5) und ist trotzdem langsamer als zwei Drafts. Der Gewinn ist nicht „weniger
+Drafts", sondern das Verwerfen der Drafts, die ohnehin abgelehnt würden.
 
 Das ist ein **zweites Profil, kein Umschalter**. `n_max` und `p_min` sind
 Startflags, der Server muss neu starten. Der Default bleibt `n_max 5 / p_min 0,3`,
@@ -388,8 +405,12 @@ weil das das Code-Optimum ist; nimm das Profil nur, wenn die Box überwiegend
 Prosa bedient.
 
 ```bash
---spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.5
+--spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-p-min 0.4
 ```
+
+Im Repo liegt das als zweite Unit, [`qwen4-llama-prose.service`](qwen4-llama-prose.service).
+Beide Units binden Port 8000, sie sind also Alternativen und kein Paar: stoppe
+die eine, bevor du die andere startest.
 
 **DFlash ist nicht die Antwort.** Der offizielle `MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf`
 (420 MB, fünf Blöcke, Blockgröße 8, Sliding Window 2.048) läuft in diesem Build
@@ -627,7 +648,7 @@ nicht öffnen können, veröffentlichen wir nicht.
 ### 8.3 Was das für ein Q8-Rezept bedeutet
 
 Wer maximale Qualität pro Token auf einer Spark will und ~97 tok/s auf Code /
-42–44 auf Prosa (49 mit dem Prosa-Profil, §5.7) akzeptiert, ist mit diesem Rezept
+42–44 auf Prosa (51 mit dem Prosa-Profil, §5.7) akzeptiert, ist mit diesem Rezept
 nah an der praktischen Grenze von
 **llama.cpp** auf dieser Box. Die Decke bei perfekter Draft-Akzeptanz liegt bei
 **107 tok/s** bei dieser Schrittzeit — wir sind bei 91 % davon mit 81 %
@@ -767,7 +788,7 @@ drumherum ist englisch.
 
 | Idee | Warum nicht |
 |---|---|
-| `--spec-draft-n-max 1` | auf Prosa 47,9 tok/s trotz höchster Akzeptanz (61,7 %), langsamer als 3 / 0,5; auf Code mit dem kleinen Kopf nicht neu gemessen |
+| `--spec-draft-n-max 1` | auf Prosa 47,9 tok/s bei 61,7 % Akzeptanz — der höchsten aller Einstellungen — und trotzdem langsamer als 2 / 0,4; auf Code mit dem kleinen Kopf nicht neu gemessen |
 | `--spec-draft-n-max 6` | im besten Fall +0,5 %; Position 6 trifft nur zu 10 % |
 | `--spec-draft-n-ubatch 8` | −20 % Prefill ohne Decode-Gewinn |
 | den **ganzen** Draft-Kopf quantisieren | Q6_K 87,6 und Q4_K_M 88,7 tok/s — beide langsamer als Q8_0 |
